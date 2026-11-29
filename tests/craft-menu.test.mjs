@@ -136,3 +136,10 @@ test('Time Tracking has its own Office launcher', () => {
   assert.equal(desktop.applicationIds[item.name],'time-tracking');
   assert.equal(desktop.menuDisabledTitle(item),null);
 });
+
+test('Inventory has its own Office launcher', () => {
+  const desktop = fixture(['inventory']);
+  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Inventory');
+  assert.equal(desktop.applicationIds[item.name],'inventory');
+  assert.equal(desktop.menuDisabledTitle(item),null);
+});
