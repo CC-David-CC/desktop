@@ -37,3 +37,11 @@ test('Office offers NoteCraft when its qualified package is present',()=>{
   const entry=on.desktopMenu.find(e=>e.name==='Office').children.find(e=>e.name==='NoteCraft');
   assert.ok(entry);assert.equal(on.applicationIds[entry.name],'notecraft');assert.equal(on.menuDisabledTitle(entry),null);
 });
+
+test('Records launches from Office with its own package', () => {
+  const app = fixture(['records']);
+  const inOffice = f => f.desktopMenu.find(e => e.name === 'Office').children.find(e => e.name === 'Records');
+  assert.equal(inOffice(fixture([])),undefined);
+  assert.equal(app.applicationIds[inOffice(app).name],'records');
+  assert.equal(app.menuDisabledTitle(inOffice(app)),null);
+});
