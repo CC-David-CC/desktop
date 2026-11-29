@@ -171,3 +171,10 @@ test('Invoicing has its own Office launcher', () => {
   assert.equal(desktop.applicationIds[item.name],'invoicing');
   assert.equal(desktop.menuDisabledTitle(item),null);
 });
+
+test('Expenses has its own Office launcher', () => {
+  const desktop = fixture(['expenses']);
+  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Expenses');
+  assert.equal(desktop.applicationIds[item.name],'expenses');
+  assert.equal(desktop.menuDisabledTitle(item),null);
+});
