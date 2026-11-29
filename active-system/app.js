@@ -61,6 +61,7 @@ const learningGames = Object.freeze({
 });
 const drakonApps = Object.freeze({'drakon-python':'DRAKON Python','drakon-javascript':'DRAKON JavaScript','drakon-bash':'DRAKON Bash'});
 const integratedEditors = [
+  ['childcare','Childcare','Office','document-editor'],
   ['property-management','Property Management','Office','document-editor'],
   ['asset-register','Asset Register','Office','document-editor'],
   ['fleet','Fleet','Office','document-editor'],
