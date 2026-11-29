@@ -37,3 +37,11 @@ test('Office offers NoteCraft when its qualified package is present',()=>{
   const entry=on.desktopMenu.find(e=>e.name==='Office').children.find(e=>e.name==='NoteCraft');
   assert.ok(entry);assert.equal(on.applicationIds[entry.name],'notecraft');assert.equal(on.menuDisabledTitle(entry),null);
 });
+
+test('CAD offers GeoLibre with its qualified package',()=>{
+  const item = menu => menu.find(entry=>entry.name==='CAD').children.find(entry=>entry.name==='GeoLibre');
+  assert.equal(item(fixture([]).desktopMenu),undefined);
+  const on=fixture(['geolibre']);
+  assert.equal(on.applicationIds[item(on.desktopMenu).name],'geolibre');
+  assert.equal(on.menuDisabledTitle(item(on.desktopMenu)),null);
+});
