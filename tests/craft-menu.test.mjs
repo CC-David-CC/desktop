@@ -115,3 +115,10 @@ test('Field Service has its own Office launcher', () => {
   assert.equal(desktop.applicationIds[item.name],'field-service');
   assert.equal(desktop.menuDisabledTitle(item),null);
 });
+
+test('Cap Table has its own Office launcher', () => {
+  const desktop = fixture(['cap-table']);
+  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Cap Table');
+  assert.equal(desktop.applicationIds[item.name],'cap-table');
+  assert.equal(desktop.menuDisabledTitle(item),null);
+});
