@@ -73,3 +73,10 @@ test('Shifts has its own Office launcher', () => {
   assert.equal(desktop.applicationIds[item.name],'shifts');
   assert.equal(desktop.menuDisabledTitle(item),null);
 });
+
+test('Fleet has its own Office launcher', () => {
+  const desktop = fixture(['fleet']);
+  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Fleet');
+  assert.equal(desktop.applicationIds[item.name],'fleet');
+  assert.equal(desktop.menuDisabledTitle(item),null);
+});
