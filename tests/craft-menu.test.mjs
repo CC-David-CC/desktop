@@ -108,3 +108,10 @@ test('Legal Case Management has its own Office launcher', () => {
   assert.equal(desktop.applicationIds[item.name],'legal-case-management');
   assert.equal(desktop.menuDisabledTitle(item),null);
 });
+
+test('Field Service has its own Office launcher', () => {
+  const desktop = fixture(['field-service']);
+  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Field Service');
+  assert.equal(desktop.applicationIds[item.name],'field-service');
+  assert.equal(desktop.menuDisabledTitle(item),null);
+});
