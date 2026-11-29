@@ -59,3 +59,10 @@ test('Workspace Wiki has its own Office launcher', () => {
   assert.equal(desktop.applicationIds[item.name],'workspace-wiki');
   assert.equal(desktop.menuDisabledTitle(item),null);
 });
+
+test('Hiring has its own Office launcher', () => {
+  const desktop = fixture(['hiring']);
+  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Hiring');
+  assert.equal(desktop.applicationIds[item.name],'hiring');
+  assert.equal(desktop.menuDisabledTitle(item),null);
+});
