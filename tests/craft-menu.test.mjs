@@ -45,3 +45,10 @@ test('Records launches from Office with its own package', () => {
   assert.equal(app.applicationIds[inOffice(app).name],'records');
   assert.equal(app.menuDisabledTitle(inOffice(app)),null);
 });
+
+test('Surveys has its own Office launcher', () => {
+  const desktop = fixture(['surveys']);
+  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Surveys');
+  assert.equal(desktop.applicationIds[item.name],'surveys');
+  assert.equal(desktop.menuDisabledTitle(item),null);
+});
