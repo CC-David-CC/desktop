@@ -87,3 +87,10 @@ test('Asset Register has its own Office launcher', () => {
   assert.equal(desktop.applicationIds[item.name],'asset-register');
   assert.equal(desktop.menuDisabledTitle(item),null);
 });
+
+test('Property Management has its own Office launcher', () => {
+  const desktop = fixture(['property-management']);
+  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Property Management');
+  assert.equal(desktop.applicationIds[item.name],'property-management');
+  assert.equal(desktop.menuDisabledTitle(item),null);
+});
