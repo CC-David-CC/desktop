@@ -129,3 +129,10 @@ test('Point of Sale has its own Office launcher', () => {
   assert.equal(desktop.applicationIds[item.name],'point-of-sale');
   assert.equal(desktop.menuDisabledTitle(item),null);
 });
+
+test('Time Tracking has its own Office launcher', () => {
+  const desktop = fixture(['time-tracking']);
+  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Time Tracking');
+  assert.equal(desktop.applicationIds[item.name],'time-tracking');
+  assert.equal(desktop.menuDisabledTitle(item),null);
+});
