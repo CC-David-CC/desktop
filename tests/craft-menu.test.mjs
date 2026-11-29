@@ -37,3 +37,11 @@ test('Office offers NoteCraft when its qualified package is present',()=>{
   const entry=on.desktopMenu.find(e=>e.name==='Office').children.find(e=>e.name==='NoteCraft');
   assert.ok(entry);assert.equal(on.applicationIds[entry.name],'notecraft');assert.equal(on.menuDisabledTitle(entry),null);
 });
+
+test('Graphics offers Kritzel when its JFLib browser package is enabled',()=>{
+  const item = menu => menu.find(entry=>entry.name==='Graphics').children.find(entry=>entry.name==='Kritzel');
+  assert.equal(item(fixture([]).desktopMenu),undefined);
+  const on=fixture(['kritzel']);
+  assert.equal(on.applicationIds[item(on.desktopMenu).name],'kritzel');
+  assert.equal(on.menuDisabledTitle(item(on.desktopMenu)),null);
+});
