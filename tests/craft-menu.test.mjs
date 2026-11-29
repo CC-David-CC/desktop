@@ -37,3 +37,14 @@ test('Office offers NoteCraft when its qualified package is present',()=>{
   const entry=on.desktopMenu.find(e=>e.name==='Office').children.find(e=>e.name==='NoteCraft');
   assert.ok(entry);assert.equal(on.applicationIds[entry.name],'notecraft');assert.equal(on.menuDisabledTitle(entry),null);
 });
+
+test('WebOS Building Modeler has its own qualified CAD launcher', () => {
+  const name = 'WebOS Building Modeler';
+  const cad = desktop => desktop.desktopMenu.find(entry => entry.name === 'CAD').children;
+  assert.equal(cad(fixture([])).some(entry => entry.name === name), false);
+  const desktop = fixture(['bimcraft']);
+  const matches = cad(desktop).filter(entry => entry.name === name);
+  assert.equal(matches.length, 1);
+  assert.equal(desktop.applicationIds[name], 'bimcraft');
+  assert.equal(desktop.menuDisabledTitle(matches[0]), null);
+});
