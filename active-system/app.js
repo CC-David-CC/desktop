@@ -61,6 +61,7 @@ const learningGames = Object.freeze({
 });
 const drakonApps = Object.freeze({'drakon-python':'DRAKON Python','drakon-javascript':'DRAKON JavaScript','drakon-bash':'DRAKON Bash'});
 const integratedEditors = [
+  ['workspace-wiki','Workspace Wiki','Office','document-editor'],
   ['surveys','Surveys','Office','document-editor'],
   ['records','Records','Office','spreadsheet'],
   ['sewing-pattern-drafter','Sewing Pattern Drafter','Crafts','cloth-pattern'],

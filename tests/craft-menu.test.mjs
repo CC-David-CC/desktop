@@ -52,3 +52,10 @@ test('Surveys has its own Office launcher', () => {
   assert.equal(desktop.applicationIds[item.name],'surveys');
   assert.equal(desktop.menuDisabledTitle(item),null);
 });
+
+test('Workspace Wiki has its own Office launcher', () => {
+  const desktop = fixture(['workspace-wiki']);
+  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Workspace Wiki');
+  assert.equal(desktop.applicationIds[item.name],'workspace-wiki');
+  assert.equal(desktop.menuDisabledTitle(item),null);
+});
