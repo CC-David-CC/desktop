@@ -122,3 +122,10 @@ test('Cap Table has its own Office launcher', () => {
   assert.equal(desktop.applicationIds[item.name],'cap-table');
   assert.equal(desktop.menuDisabledTitle(item),null);
 });
+
+test('Point of Sale has its own Office launcher', () => {
+  const desktop = fixture(['point-of-sale']);
+  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Point of Sale');
+  assert.equal(desktop.applicationIds[item.name],'point-of-sale');
+  assert.equal(desktop.menuDisabledTitle(item),null);
+});
