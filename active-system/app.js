@@ -55,7 +55,43 @@ let defaultPanelPins = ['files'];
 let desktopAgentOperations = null;
 const sessionAccounts=new WeakMap();
 const viewerProfile=window.CODI_VIEWER_PROFILE;
-const enabledApp=id=>viewerProfile.apps.includes(id);
+const previewApps=new Set(viewerProfile.accountCanaries||[]);
+const previewSessions=new WeakMap();
+const previewEnabled=id=>!previewApps.has(id)||!!previewSessions.get(currentSession)?.apps.has(id);
+const enabledApp=(id,includePreviews=false)=>viewerProfile.apps.includes(id)&&(includePreviews||previewEnabled(id));
+
+async function refreshPreviewApps(){
+  const session=currentSession;
+  if(!previewApps.size||!signedInSubject())return;
+  let state=previewSessions.get(session);
+  if(!state){state={apps:new Set(),pending:null};previewSessions.set(session,state);}
+  if(state.pending)return state.pending;
+  state.pending=(async()=>{
+    let apps=[];
+    try{
+      const context=await serverFileContext();
+      const result=await context.files.request('list',{resource:'app-previews'});
+      if(context.valid()&&Array.isArray(result.apps))apps=result.apps.filter(id=>previewApps.has(id));
+    }catch{}
+    if(currentSession!==session)return;
+    const changed=apps.length!==state.apps.size||apps.some(id=>!state.apps.has(id));
+    state.apps=new Set(apps);
+    if(changed)for(const surface of surfaces.values()){surface.closePopups();surface.render();}
+  })().finally(()=>{state.pending=null;});
+  return state.pending;
+}
+
+async function previewMountPath(id){
+  const context=await serverFileContext();
+  const {ticket}=await context.files.request('open',{resource:'app-previews',app:id});
+  if(!context.valid()||typeof ticket!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(ticket))throw Error('Application preview unavailable.');
+  const response=await fetch('/api/app-previews/activate',{method:'POST',credentials:'same-origin',redirect:'error',
+    cache:'no-store',headers:{Authorization:'WebOS-Preview '+ticket}});
+  if(!response.ok||!context.valid())throw Error('Application preview unavailable.');
+  const {prefix}=await response.json();
+  if(!context.valid()||typeof prefix!=='string'||!/^\/app-previews\/[0-9a-f]{32}\/$/.test(prefix))throw Error('Invalid application preview path.');
+  return prefix;
+}
 const layerAccountApps=['photocraft','vectorcraft','figcraft','anicraft','lightcraft','designcraft','soundcraft','filmcraft','effectcraft','cadcraft','texturecraft','materialcraft','sketchcraft','solidcraft','pcbcraft','fieldcraft'];
 const learningGames = Object.freeze({
   'math-path': 'Math Path',
@@ -98,7 +134,7 @@ const integratedEditors = [
   ['diacraft','DiaCraft','Diagramming','image-editor'],
 ];
 const integratedEditorNames = Object.fromEntries(integratedEditors.map(([id,name])=>[id,name]));
-const editorMenu = category => integratedEditors.filter(([id,,group])=>group===category && enabledApp(id))
+const editorMenu = category => integratedEditors.filter(([id,,group])=>group===category && enabledApp(id,true))
   .map(([,name,,icon])=>({name,icon}));
 const accountDocumentNames=Object.freeze({'metriccraft':'MetricCraft','projectcraft':'ProjectCraft','riscv-rust':'RISC-V Machine Lab','esp32sim':'ESP32 Firmware Lab','softfpga':'Virtual FPGA Board','circuit-lab':'Circuit Lab','opencadstudio':'OpenCADStudio','picasso-suite':'Picasso Suite','align':'Align','earthcraft':'EarthCraft','textcraft':'TextCraft','suhina':'Suhina','retake':'Retake','pro-wave':'Pro Wave','oxiguitar':'OxiGuitar','mixstudio':'MixStudio','lemon-studio':'Lemon Studio','honeydew':'Honeydew','procraft':'ProCraft','pixelcraft':'PixelCraft','chromaforge':'LightCraft Classic','firecraft':'FireCraft','oxybrush':'OxyBrush','humanmotioncraft':'HumanMotionCraft','hdl-workbench':'HDL Workbench',tracedraw:'TraceDraw',scriobh:'Scríobh',mathcraft2:'MathCraft2',subcraft:'SubCraft',transit:'Transit',paintcraft:'PaintCraft','paint-rs':'Paint.RS',cuepool:'CuePool',matcraft:'MatCraft',...integratedEditorNames,clothcraft:'ClothCraft',notecraft:'NoteCraft','i-success':'I-SUCCESS',narrator:'Narrator',...drakonApps,...learningGames,mathcraft:'MathCraft',text:'Text Editor',wordcraft:'WordCraft',pdfcraft:'PdfCraft',gridcraft:'GridCraft',deckcraft:'DeckCraft',photocraft:'PhotoCraft',vectorcraft:'VectorCraft',figcraft:'FigCraft',anicraft:'AniCraft',lightcraft:'LightCraft',designcraft:'DesignCraft',soundcraft:'SoundCraft',filmcraft:'FilmCraft',effectcraft:'EffectCraft',cadcraft:'CADCraft',texturecraft:'TextureCraft',materialcraft:'MaterialCraft',sketchcraft:'SketchCraft',solidcraft:'SolidCraft',pcbcraft:'PCBCraft',fieldcraft:'FieldCraft'});
 async function renewAccountSession(session){const client=sessionAccounts.get(session);if(!client)throw Error('Account session unavailable.');await client.renew();}
@@ -608,6 +644,7 @@ class Desktop {
       if(changed){disposePublicAppView(win,'View replaced');win.remove();win=null;}
       if(!win){this.renderWindow(w);win=this.root.querySelector('[data-window="'+w.id+'"]');win.editorState=w.editor;win.fileGateway=fileGateway;win.fileStorage=w.storage||'guest';win.fileOwner=signedInSubject();}
       win.hidden=w.workspace!==this.current||!!w.minimized||(this.singleApp&&this.active!==w.id);
+      if(previewApps.has(w.app))win.inert=!previewEnabled(w.app);
       win.classList.toggle('focused',this.active===w.id);win.classList.toggle('rolled',!this.singleApp&&!!w.rolled);
       win.querySelector('.caption-text').textContent=displayedWindowTitle(w);win.setAttribute('aria-label',displayedWindowTitle(w));
       const roll=win.querySelector('.window-controls button');roll.setAttribute('aria-label',w.rolled?'Unroll':'Roll up');roll.title=w.rolled?'Unroll':'Roll up';
@@ -620,13 +657,16 @@ class Desktop {
   applicationItems(){
     const apps=accountApplications();
     const accountOnly=['MailCraft','Account Management','WebOS Chat','Remote Desktop'];
-    const menu=signedInSubject()?desktopMenu:desktopMenu.map(entry=>
+    const items=signedInSubject()?desktopMenu:desktopMenu.map(entry=>
       entry.children?.some(child=>accountOnly.includes(child.name))
         ? {...entry,children:entry.children.filter(child=>!accountOnly.includes(child.name))}
         : entry);
 
+    const menu=previewApps.size?items.map(entry=>entry.children?
+      {...entry,children:entry.children.filter(child=>previewEnabled(applicationIds[child.name]))}:entry):items;
     return apps.length?[{name:'YOUR APP HERE',icon:'prototype-canvas',children:apps.map(entry=>({name:entry.name,icon:entry.icon,action:()=>this.launch(entry.id)}))},...menu]:menu;
   }
+  appAvailable(id){return enabledApp(id);}
   switchWorkspace(index){
     this.closePopups();this.workspaceFocus??=new Map();
     if(this.active!==null)this.workspaceFocus.set(this.current,this.active);
@@ -1312,6 +1352,7 @@ async function initializeSession(){
   const session=await restoreOrStartGuestSession();
   sessionViews(session);
   currentSession=session;
+  await refreshPreviewApps();
   loadAccountPanelPins();
   // This release uses the shared server-authoritative account file service.
   document.documentElement.classList.remove('login-required');
@@ -1442,6 +1483,7 @@ async function changeAccount(mode,username='',password='',stillWanted=()=>true){
     }
     // Let abort handlers terminate their workers before installing the next session.
     closeAccountMirror({suspend:true});await Promise.resolve();closeBrowserSourcePages();currentSession=sessionViews(next);
+    await refreshPreviewApps();
     startMirror();
     loadAccountPanelPins();
     // This release uses the shared server-authoritative account file service.
@@ -1461,6 +1503,7 @@ async function changeAccount(mode,username='',password='',stillWanted=()=>true){
 }
 async function maintainIdentity(){
   if(!currentSession||renewingIdentity||accountTransition)return;
+  void refreshPreviewApps();
   const session=currentSession;
   const expiry=session.trust.claims?.exp;
   if(!expiry||expiry-Date.now()/1000>180)return;

@@ -41,7 +41,9 @@ function publicAppContent(id,desktop,w){
     let instance;
     try{
       const loader=await (publicAppLoader??=import('./assets/desktop/apps.mjs'));
-      const module=await loader.loadApp(id);
+      const session=currentSession;
+      const module=previewApps.has(id)?await loader.loadApp(id,{previewPrefix:await previewMountPath(id)}):await loader.loadApp(id);
+      if(previewApps.has(id)&&(currentSession!==session||!previewEnabled(id)))throw Error('Application preview unavailable.');
       if(officeWorkspaceApps.has(id)&&currentSession?.public.kind==='anonymous'){
         // Prepare the temporary workspace before the first edit or save.
         await workspaceMirrorContext().catch(error=>console.warn('Temporary files unavailable:',error.message));
