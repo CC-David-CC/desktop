@@ -5,6 +5,7 @@ import vm from 'node:vm';
 
 const source=readFileSync(new URL('../active-system/app.js',import.meta.url),'utf8');
 const start=source.indexOf('class Desktop {'),end=source.indexOf('\n}\n',start)+2;
+const revisionHelper=source.slice(source.indexOf('function accountRevision('),source.indexOf('const reference ='));
 const editorDefinitions=source.slice(source.indexOf('const layerAccountApps='),source.indexOf('async function renewAccountSession('));
 const editors={text:'Text Editor',wordcraft:'WordCraft',pdfcraft:'PdfCraft',gridcraft:'GridCraft',deckcraft:'DeckCraft',
   photocraft:'PhotoCraft',vectorcraft:'VectorCraft',figcraft:'FigCraft',anicraft:'AniCraft',lightcraft:'LightCraft',
@@ -17,7 +18,7 @@ function fixture() {
     enabledApp:()=>true,windowRect:w=>({x:w.x,y:w.y,w:w.w,h:w.h}),
     localStorage:{getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)},
     feedback:message=>{throw Error(message);}});
-  const Desktop=vm.runInContext(editorDefinitions+'\n'+source.slice(start,end)+';Desktop',context);
+  const Desktop=vm.runInContext(revisionHelper+'\n'+editorDefinitions+'\n'+source.slice(start,end)+';Desktop',context);
   function desktop() {
     const d=Object.create(Desktop.prototype);Object.assign(d,{windows:[],current:0,active:null,nextId:10,layoutOwner:owner,
       root:{querySelector:()=>null},activateWindow(w){this.active=w.id;w.minimized=false;},
