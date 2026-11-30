@@ -48,3 +48,151 @@ test('WebOS Building Modeler has its own qualified CAD launcher', () => {
   assert.equal(desktop.applicationIds[name], 'bimcraft');
   assert.equal(desktop.menuDisabledTitle(matches[0]), null);
 });
+
+test('Records launches from Office with its own package', () => {
+  const app = fixture(['records']);
+  const inOffice = f => f.desktopMenu.find(e => e.name === 'Office').children.find(e => e.name === 'Records');
+  assert.equal(inOffice(fixture([])),undefined);
+  assert.equal(app.applicationIds[inOffice(app).name],'records');
+  assert.equal(app.menuDisabledTitle(inOffice(app)),null);
+});
+
+test('Surveys has its own Office launcher', () => {
+  const desktop = fixture(['surveys']);
+  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Surveys');
+  assert.equal(desktop.applicationIds[item.name],'surveys');
+  assert.equal(desktop.menuDisabledTitle(item),null);
+});
+
+test('Workspace Wiki has its own Office launcher', () => {
+  const desktop = fixture(['workspace-wiki']);
+  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Workspace Wiki');
+  assert.equal(desktop.applicationIds[item.name],'workspace-wiki');
+  assert.equal(desktop.menuDisabledTitle(item),null);
+});
+
+test('Hiring has its own Office launcher', () => {
+  const desktop = fixture(['hiring']);
+  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Hiring');
+  assert.equal(desktop.applicationIds[item.name],'hiring');
+  assert.equal(desktop.menuDisabledTitle(item),null);
+});
+
+test('Shifts has its own Office launcher', () => {
+  const desktop = fixture(['shifts']);
+  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Shifts');
+  assert.equal(desktop.applicationIds[item.name],'shifts');
+  assert.equal(desktop.menuDisabledTitle(item),null);
+});
+
+test('Fleet has its own Office launcher', () => {
+  const desktop = fixture(['fleet']);
+  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Fleet');
+  assert.equal(desktop.applicationIds[item.name],'fleet');
+  assert.equal(desktop.menuDisabledTitle(item),null);
+});
+
+test('Asset Register has its own Office launcher', () => {
+  const desktop = fixture(['asset-register']);
+  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Asset Register');
+  assert.equal(desktop.applicationIds[item.name],'asset-register');
+  assert.equal(desktop.menuDisabledTitle(item),null);
+});
+
+test('Property Management has its own Office launcher', () => {
+  const desktop = fixture(['property-management']);
+  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Property Management');
+  assert.equal(desktop.applicationIds[item.name],'property-management');
+  assert.equal(desktop.menuDisabledTitle(item),null);
+});
+
+test('Childcare has its own Office launcher', () => {
+  const desktop = fixture(['childcare']);
+  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Childcare');
+  assert.equal(desktop.applicationIds[item.name],'childcare');
+  assert.equal(desktop.menuDisabledTitle(item),null);
+});
+
+test('Legal Case Management has its own Office launcher', () => {
+  const desktop = fixture(['legal-case-management']);
+  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Legal Case Management');
+  assert.equal(desktop.applicationIds[item.name],'legal-case-management');
+  assert.equal(desktop.menuDisabledTitle(item),null);
+});
+
+test('Field Service has its own Office launcher', () => {
+  const desktop = fixture(['field-service']);
+  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Field Service');
+  assert.equal(desktop.applicationIds[item.name],'field-service');
+  assert.equal(desktop.menuDisabledTitle(item),null);
+});
+
+test('Cap Table has its own Office launcher', () => {
+  const desktop = fixture(['cap-table']);
+  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Cap Table');
+  assert.equal(desktop.applicationIds[item.name],'cap-table');
+  assert.equal(desktop.menuDisabledTitle(item),null);
+});
+
+test('Point of Sale has its own Office launcher', () => {
+  const desktop = fixture(['point-of-sale']);
+  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Point of Sale');
+  assert.equal(desktop.applicationIds[item.name],'point-of-sale');
+  assert.equal(desktop.menuDisabledTitle(item),null);
+});
+
+test('Time Tracking has its own Office launcher', () => {
+  const desktop = fixture(['time-tracking']);
+  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Time Tracking');
+  assert.equal(desktop.applicationIds[item.name],'time-tracking');
+  assert.equal(desktop.menuDisabledTitle(item),null);
+});
+
+test('Inventory has its own Office launcher', () => {
+  const desktop = fixture(['inventory']);
+  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Inventory');
+  assert.equal(desktop.applicationIds[item.name],'inventory');
+  assert.equal(desktop.menuDisabledTitle(item),null);
+});
+
+test('CRM has its own Office launcher', () => {
+  const desktop = fixture(['crm']);
+  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='CRM');
+  assert.equal(desktop.applicationIds[item.name],'crm');
+  assert.equal(desktop.menuDisabledTitle(item),null);
+});
+
+test('Help Desk has its own Office launcher', () => {
+  const desktop = fixture(['help-desk']);
+  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Help Desk');
+  assert.equal(desktop.applicationIds[item.name],'help-desk');
+  assert.equal(desktop.menuDisabledTitle(item),null);
+});
+
+test('Contracts has its own Office launcher', () => {
+  const desktop = fixture(['contracts']);
+  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Contracts');
+  assert.equal(desktop.applicationIds[item.name],'contracts');
+  assert.equal(desktop.menuDisabledTitle(item),null);
+});
+
+test('Invoicing has its own Office launcher', () => {
+  const desktop = fixture(['invoicing']);
+  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Invoicing');
+  assert.equal(desktop.applicationIds[item.name],'invoicing');
+  assert.equal(desktop.menuDisabledTitle(item),null);
+});
+
+test('Expenses has its own Office launcher', () => {
+  const desktop = fixture(['expenses']);
+  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Expenses');
+  assert.equal(desktop.applicationIds[item.name],'expenses');
+  assert.equal(desktop.menuDisabledTitle(item),null);
+});
+
+test('Accounting has its own Office launcher', () => {
+  const desktop = fixture(['accounting']);
+  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Accounting');
+  assert.equal(desktop.applicationIds[item.name],'accounting');
+  assert.equal(desktop.menuDisabledTitle(item),null);
+});
