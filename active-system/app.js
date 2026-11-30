@@ -1,5 +1,12 @@
 'use strict';
 window.CODI_PRIVATE_FILES_UI=1;
+// Account Files supplies this precondition for stores with stable file revisions.
+function accountRevision(resource) {
+  if (resource.acceptedRevision == null) return {};
+  if (typeof resource.acceptedRevision !== 'string' ||
+      !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.[1-9][0-9]{0,18}$/.test(resource.acceptedRevision)) throw Error('Invalid accepted file revision.');
+  return {acceptedRevision:resource.acceptedRevision};
+}
 const reference = window.CODI_REFERENCE;
 const $ = (s, root = document) => root.querySelector(s);
 const make = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
@@ -802,7 +809,7 @@ class Desktop {
     if(path===null){if(sha256!==null)throw Error('Untitled document cannot have a saved revision.');delete w.launchContext;}
     else{
       if(typeof path!=='string'||path.length>2048||path.startsWith('/')||path.endsWith('/')||path.split('/').some(p=>!p||p==='.'||p==='..'||/[\0\\]/.test(p))||!/^[0-9a-f]{64}$/.test(sha256))throw Error('Confirmed canonical document file binding required.');
-      w.launchContext=Object.freeze({version:1,storage:'account',path,sha256,owner:resource.owner});
+      w.launchContext=Object.freeze({version:1,storage:'account',path,sha256,...accountRevision(resource),owner:resource.owner});
     }
     w.ownerSub=resource.owner;w.title=(path===null?'Untitled':path.split('/').pop())+' — '+accountDocumentNames[w.app];
     const win=this.root.querySelector('[data-window="'+w.id+'"]');
@@ -831,7 +838,7 @@ class Desktop {
     if(!Object.hasOwn(accountDocumentNames,app)||!enabledApp(app)||!workspaceOwner()||resource.owner!==workspaceOwner()||typeof resource.path!=='string'||resource.path.startsWith('/')||resource.path.split('/').some(p=>!p||p==='.'||p==='..')||!/^[0-9a-f]{64}$/.test(resource.sha256))throw Error('An exact account file is required.');
     const existing=this.activateAccountFile(resource,matchAppOnly?app:null);if(existing)return existing;
     const w=this.launch(app,resource.path.split('/').pop()+' — '+accountDocumentNames[app]);
-    w.launchContext=Object.freeze({version:1,storage:'account',path:resource.path,sha256:resource.sha256,owner:resource.owner});w.ownerSub=resource.owner;this.saveLayout();return w;
+    w.launchContext=Object.freeze({version:1,storage:'account',path:resource.path,sha256:resource.sha256,...accountRevision(resource),owner:resource.owner});w.ownerSub=resource.owner;this.saveLayout();return w;
   }
   openPdfPreview(owner,bytes,name){
     if(!owner||owner!==workspaceOwner()||!enabledApp('pdf-viewer')||!(bytes instanceof Uint8Array)||bytes.length<1||bytes.length>128*1024*1024)throw Error('Cannot open this PDF preview.');
