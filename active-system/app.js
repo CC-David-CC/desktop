@@ -509,6 +509,7 @@ const applicationMenuNames=new WeakMap();
 for(const group of desktopMenu)for(const entry of group.children||[])if(applicationMenuLabels.has(entry.name))applicationMenuNames.set(entry,applicationMenuLabels.get(entry.name));
 function applicationName(app,fallback=app){return applicationDisplayNames[app]?.[1]||fallback;}
 function displayedWindowTitle(w){
+  if(w.catalogTitle)return w.catalogTitle+' — '+applicationName(w.app,accountDocumentNames[w.app]);
   const entry=applicationDisplayNames[w.app];if(!entry)return w.title;
   const [menu,label,...aliases]=entry,oldNames=[menu,label,...aliases];
   if(oldNames.includes(w.title))return label;
@@ -845,12 +846,15 @@ class Desktop {
   }
   updateAccountFileBinding(w,resource){
     if(!this.windows.includes(w)||!Object.hasOwn(accountDocumentNames,w.app)||!workspaceOwner()||resource.owner!==workspaceOwner())throw Error('Current document window/account required.');
-    const path=resource.path,sha256=resource.sha256;
+    const {path,sha256,catalogTitle}=resource;
+    if(catalogTitle!==undefined&&(path!==null||typeof catalogTitle!=='string'||!catalogTitle||[...catalogTitle].length>120||
+      catalogTitle!==catalogTitle.trim()||/[\x00-\x1f\x7f-\x9f]/.test(catalogTitle)))throw Error('Valid catalog project title required.');
     if(path===null){if(sha256!==null)throw Error('Untitled document cannot have a saved revision.');delete w.launchContext;}
     else{
       if(typeof path!=='string'||path.length>2048||path.startsWith('/')||path.endsWith('/')||path.split('/').some(p=>!p||p==='.'||p==='..'||/[\0\\]/.test(p))||!/^[0-9a-f]{64}$/.test(sha256))throw Error('Confirmed canonical document file binding required.');
       w.launchContext=Object.freeze({version:1,storage:'account',path,sha256,...accountRevision(resource),owner:resource.owner});
     }
+    if(catalogTitle===undefined)delete w.catalogTitle;else w.catalogTitle=catalogTitle;
     w.ownerSub=resource.owner;w.title=(path===null?'Untitled':path.split('/').pop())+' — '+accountDocumentNames[w.app];
     const win=this.root.querySelector('[data-window="'+w.id+'"]');
     if(win){win.querySelector('.caption-text').textContent=displayedWindowTitle(w);win.setAttribute('aria-label',displayedWindowTitle(w));}

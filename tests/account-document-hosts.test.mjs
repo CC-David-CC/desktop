@@ -7,6 +7,7 @@ const source=readFileSync(new URL('../active-system/app.js',import.meta.url),'ut
 const start=source.indexOf('class Desktop {'),end=source.indexOf('\n}\n',start)+2;
 const revisionHelper=source.slice(source.indexOf('function accountRevision('),source.indexOf('const reference ='));
 const editorDefinitions=source.slice(source.indexOf('const layerAccountApps='),source.indexOf('async function renewAccountSession('));
+const captionHelpers=source.slice(source.indexOf('function applicationName('),source.indexOf('function initialWindows('));
 const editors={text:'Text Editor',wordcraft:'WordCraft',pdfcraft:'PdfCraft',gridcraft:'GridCraft',deckcraft:'DeckCraft',
   photocraft:'PhotoCraft',vectorcraft:'VectorCraft',figcraft:'FigCraft',anicraft:'AniCraft',lightcraft:'LightCraft',
   designcraft:'DesignCraft',soundcraft:'SoundCraft',filmcraft:'FilmCraft',effectcraft:'EffectCraft',cadcraft:'CADCraft',texturecraft:'TextureCraft',materialcraft:'MaterialCraft',sketchcraft:'SketchCraft',solidcraft:'SolidCraft',pcbcraft:'PCBCraft',fieldcraft:'FieldCraft'};
@@ -15,10 +16,10 @@ function fixture() {
   let owner='account-A';const storage=new Map(),surfaces=new Map();
   const context=vm.createContext({console,location:{origin:'https://webos.test'},identityConfig:null,surfaces,
     signedInSubject:()=>owner,workspaceOwner:()=>owner,accountWindow:w=>!w.ownerSub||w.ownerSub===owner,isAccountApp:()=>false,
-    enabledApp:()=>true,windowRect:w=>({x:w.x,y:w.y,w:w.w,h:w.h}),
+    enabledApp:()=>true,applicationDisplayNames:{},windowRect:w=>({x:w.x,y:w.y,w:w.w,h:w.h}),
     localStorage:{getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)},
     feedback:message=>{throw Error(message);}});
-  const Desktop=vm.runInContext(revisionHelper+'\n'+editorDefinitions+'\n'+source.slice(start,end)+';Desktop',context);
+  const Desktop=vm.runInContext(revisionHelper+'\n'+editorDefinitions+'\n'+captionHelpers+'\n'+source.slice(start,end)+';Desktop',context);
   function desktop() {
     const d=Object.create(Desktop.prototype);Object.assign(d,{windows:[],current:0,active:null,nextId:10,layoutOwner:owner,
       root:{querySelector:()=>null},activateWindow(w){this.active=w.id;w.minimized=false;},
@@ -66,6 +67,26 @@ test('canonical resource validation rejects traversal and unconfirmed revisions 
     assert.throws(()=>d.openAccountFile('gridcraft',resource),/account file/);
   }
   assert.equal(d.windows.length,0);
+});
+
+test('catalog title updates the live caption without assigning or restoring a Files identity',()=>{
+  const f=fixture(),d=f.desktop(),w=d.launch('contracts','Contracts');
+  const caption={}, labels=[];
+  d.root={querySelector:()=>({querySelector:()=>caption,setAttribute:(attribute,value)=>labels.push([attribute,value])})};
+  const catalog={owner:'account-A',path:null,sha256:null,catalogTitle:'Vale Homes lease book'};
+  d.updateAccountFileBinding(w,catalog);
+  assert.equal(caption.textContent,'Vale Homes lease book — Contracts');
+  assert.deepEqual(labels.at(-1),['aria-label',caption.textContent]);
+  assert.equal(w.launchContext,undefined);
+  assert.throws(()=>d.updateAccountFileBinding(w,{...catalog,owner:'account-B'}),/account/);
+  assert.throws(()=>d.updateAccountFileBinding(w,{...catalog,catalogTitle:'Invalid\nname'}),/catalog/);
+  assert.throws(()=>d.updateAccountFileBinding(w,{...catalog,path:'Leases.contractbook',sha256:sha}),/catalog/);
+  const restored=f.desktop();restored.layoutOwner=null;restored.restoreLayout();
+  assert(!restored.windows.some(window=>window.launchContext||window.title.includes(catalog.catalogTitle)));
+  d.updateAccountFileBinding(w,{owner:'account-A',path:'Leases.contractbook',sha256:sha});
+  assert.equal(caption.textContent,'Leases.contractbook — Contracts');
+  d.updateAccountFileBinding(w,{owner:'account-A',path:null,sha256:null});
+  assert.equal(caption.textContent,'Untitled — Contracts');
 });
 
 test('NoteCraft restores the saved notebook for its own account',()=>{
