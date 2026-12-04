@@ -1045,6 +1045,14 @@ class Desktop {
     const field=(name,label,type,autocomplete)=>{const wrapper=make('label','',label),input=make('input');input.name=name;input.type=type;input.required=true;input.autocomplete=autocomplete;input.setAttribute('aria-label',label);input.maxLength=type==='password'?(mode==='register'?64:256):28;input.minLength=type==='password'?1:3;if(type!=='password'){input.pattern='[a-zA-Z][a-zA-Z0-9]{2,27}';input.autocapitalize='none';input.spellcheck=false;}wrapper.append(input);form.append(wrapper);return input;};
     const username=field('username','Username','text','username'),password=field('password','Password','password',mode==='register'?'new-password':'current-password');
     const confirmation=mode==='register'?field('confirmation','Confirm password','password','new-password'):null;
+    const offer=identityConfig?.codiCoin?.signupTerms;
+    if(mode==='register'&&offer){
+      const cc=new Intl.NumberFormat();
+      form.append(make('p','account-hint',cc.format(offer.welcome)+' trial CC and four hours of access. Each four-hour renewal costs '
+        +cc.format(offer.renewalPrice)+' CC. The first '+offer.periods+' four-hour '+(offer.periods===1?'period is':'periods are')
+        +' covered. '+cc.format(offer.protected)+' CC is reserved for renewals and '+cc.format(offer.serviceAvailable)
+        +' CC is available for services. If funds run out, you have '+offer.recoveryDays+' days to recharge or export your work.'));
+    }
     form.append(make('p','account-hint',mode==='register'?'Username: 3–28 letters or numbers, starting with a letter. Password: 4–32 characters.':'Enter your username and password.'));
     const error=make('p','account-error');error.setAttribute('role','alert');form.append(error);
     const actions=make('div','account-actions'),submit=make('button','',mode==='register'?'Register':'Sign in');submit.type='submit';
@@ -1474,7 +1482,8 @@ function sessionViews(session){
 async function accountSession(mode,username,password,client=accountServices.createAccountsClient({persistSession:true})){
   if(currentSession?.public.kind==='registered')throw Error('End the current account session before signing in again.');
   if(!['register','signin'].includes(mode))throw Error('Choose sign in or register.');
-  const state=await client.authenticate({mode,username,password});
+  const state=await client.authenticate({mode,username,password,...(mode==='register'&&identityConfig?.codiCoin?.signupTerms
+    ? {signupOffer:identityConfig.codiCoin.signupTerms.id}: {})});
   return accountSessionProjection(client,state);
 }
 async function accountSessionProjection(client,state){
