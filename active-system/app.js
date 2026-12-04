@@ -520,7 +520,6 @@ function initialWindows(){return [];}
 const windowRect=w=>({x:w.x,y:w.y,w:w.w,h:w.h});
 const compactDesktop=width=>width<=720||(matchMedia('(pointer:coarse)').matches&&width<1024);
 const phoneDesktop=width=>width<600||(width<1024&&matchMedia('(pointer:coarse)').matches&&Math.min(screen.width,screen.height)<600);
-const wideEngineeringApps=new Set(['microduck','electronics-design','circuitjs','jsketcher','digital-logic','arduino-simulator','pico-simulator','replicad','kiri-moto','mesh-tool','gcode-preview']);
 function windowHasChanges(w){return !!(w.microduck?.dirty||w.calculator?.saving||w.editor?.dirty||w.imageEditor?.dirty||w.documentEditor?.dirty||w.dataExplorer?.dirty||w.spreadsheet?.dirty||(w.audioEditor?.dirty||w.audioEditor?.hasChanges?.())||w.fallingBlocks?.dirty||w.owlCompanion?.dirty||w.physicsPlayground?.dirty||w.snakeGarden?.dirty||w.clockworkRoom?.dirty||w.chessStudy?.dirty||w.solitaire?.dirty||w.skyCourier?.dirty||w.marbleWorks?.dirty||w.stackBalance?.dirty||w.crystalDefense?.dirty||w.droneCircuit?.dirty||w.reactiveControlDesk?.dirty||w.storyCards?.dirty||w.expressionPuppet?.dirty||w.rhythmGarden?.dirty||w.lanternLeap?.dirty||w.gardenDefense?.dirty||w.pocketRally?.dirty||w.slingTargets?.dirty||w.gravityPinball?.dirty||w.kineticRelay?.dirty||w.tabletopBotArena?.dirty||w.pocketGolf?.dirty||w.targetGarden?.dirty||w.orbitalCourier?.dirty||w.clockworkQuest?.dirty||w.memoryGarden?.dirty||w.replicad?.dirty||w.gridTools?.dirty||w.logic?.dirty||w.jsketcher?.hasChanges?.()||w.circuitjs?.hasChanges?.()||w.electronicsDesign?.dirty||w.arduinoSketch?.dirty||w.arduinoSimulator?.saving||w.picoSimulator?.hasChanges?.()||w.stitchConverter?.dirty||w.embroideryStudio?.dirty||w.excalidraw?.dirty||w.svgEditor?.dirty||w.diagramsNet?.dirty||w.notebook?.dirty||w.browserDownloadState?.dirty);}
 
 class Desktop {
@@ -580,33 +579,39 @@ class Desktop {
   updateLayout(){
     const mobile=compactDesktop(this.viewport.clientWidth);
     this.singleApp=phoneDesktop(this.viewport.clientWidth);
-    if(mobile!==this.mobile){
-      for(const w of this.windows){
-        if(mobile){w.desktopRect=windowRect(w);w.desktopRestore=w.restore;delete w.restore;}
-        else if(w.desktopRect){Object.assign(w,w.desktopRect);delete w.desktopRect;delete w.mobileRect;delete w.restore;if(w.desktopRestore)w.restore=w.desktopRestore;delete w.desktopRestore;}
-      }
-      this.mobile=mobile;
-    }
+    this.mobile=mobile;
     this.config={...this.baseConfig,...(mobile?{panelHeight:48,iconSize:24,panelFontSize:16,menuRowHeight:44,menuFontSize:16,titleHeight:48,controlWidth:44,titleFontSize:14,titleIconSize:24,controlGlyphSize:20}:{})};
     this.root.classList.toggle('compact-desktop',mobile);
     this.root.classList.toggle('single-app-phone',this.singleApp);
   }
   fitWindow(w){
     const width=this.workWidth(),height=this.viewport.clientHeight,top=0;
-    if(this.singleApp){
-      if(!w.desktopRect){w.desktopRect=windowRect(w);w.desktopRestore=w.restore;}
-      Object.assign(w,{x:0,y:0,w:this.viewport.clientWidth,h:Math.max(1,height)});
+    // Keep the preferred bounds when a compact viewport temporarily clips a window.
+    if(this.mobile&&!w.desktopRect){
+      w.desktopRect=windowRect(w);
+      w.desktopRestore=w.restore;
     }
-    else if(this.mobile){
-      if(!w.mobileRect){if(!w.desktopRect){w.desktopRect=windowRect(w);w.desktopRestore=w.restore;}const stagger=(this.windows.filter(n=>n.workspace===w.workspace).indexOf(w)%4)*24;w.mobileRect={x:8,y:top+8+stagger,w:Math.max(1,width-16),h:Math.min(w.h,Math.max(150,height-top-24-stagger))};if(!w.restore)w.restore={...w.mobileRect};}
-      const rect=w.restore?{x:0,y:top,w:width,h:height-top}:w.mobileRect;
-      Object.assign(w,rect);w.w=Math.min(w.w,width);w.h=Math.min(w.h,Math.max(this.config.titleHeight,height-top));
+    if(w.desktopRect){
+      Object.assign(w,w.desktopRect);
+      if(!this.mobile){delete w.desktopRect;delete w.desktopRestore;}
+    }
+    if(this.singleApp){
+      Object.assign(w,{x:0,y:0,w:this.viewport.clientWidth,h:Math.max(1,height)});
     }
     else if(w.restore){Object.assign(w,{x:0,y:top,w:width,h:Math.max(1,height-top)});}
     else if(Number.isInteger(w.tileSlot)){const right=w.tileSlot%2===1,split=Math.floor(width/2),quarter=this.largeWorkspace(),middle=Math.floor(height/2),bottom=quarter&&w.tileSlot>=2;Object.assign(w,{x:right?split:0,y:bottom?middle:top,w:right?width-split:split,h:quarter?(bottom?height-middle:middle):height});}
     else if(w.tileSide){const split=Math.floor(width/2),wideEditor=w.app==='electronics-design'&&this.largeWorkspace()&&split<1850&&width>=1850;Object.assign(w,{x:wideEditor?0:w.tileSide==='left'?0:split,y:top,w:wideEditor?width:w.tileSide==='left'?split:width-split,h:Math.max(1,height-top)});}
     w.w=Math.min(w.w,Math.max(1,width));w.h=Math.min(w.h,Math.max(this.config.titleHeight,height-top));
     w.x=Math.max(0,Math.min(w.x,width-w.w));w.y=Math.max(top,Math.min(w.y,height-w.h));
+  }
+  toggleMaximize(w){
+    delete w.desktopRect;
+    if(w.restore){
+      Object.assign(w,w.restore);
+      delete w.restore;
+    }else{
+      w.restore=windowRect(w);
+    }
   }
   closePopups(){
     this.menu=null;this.menuPath=[];
@@ -901,9 +906,12 @@ class Desktop {
     if(isAccountApp(app)&&!personal){feedback('Sign in to open your apps.');return null;}
     const names={'account-management':'Account Management','ledger':'Ledger','image-studio':'Image Studio','gpu-text':'GPU Text','mailcraft':'MailCraft','metriccraft':'MetricCraft',freedawm:'FreeDAWm',lovecraft:'LoveCraft','remote-desktop':'Remote Desktop','rustirc':'RustIRC','webos-chat':'WebOS Chat','gpu-monitor':'GPU Monitor','projectcraft':'ProjectCraft','riscv-rust':'RISC-V Machine Lab','esp32sim':'ESP32 Firmware Lab','softfpga':'Virtual FPGA Board','circuit-lab':'Circuit Lab','opencadstudio':'OpenCADStudio','picasso-suite':'Picasso Suite','align':'Align','earthcraft':'EarthCraft','textcraft':'TextCraft','suhina':'Suhina','retake':'Retake','pro-wave':'Pro Wave','oxiguitar':'OxiGuitar','mixstudio':'MixStudio','lemon-studio':'Lemon Studio','honeydew':'Honeydew','procraft':'ProCraft','pixelcraft':'PixelCraft','chromaforge':'LightCraft Classic','firecraft':'FireCraft','oxybrush':'OxyBrush','humanmotioncraft':'HumanMotionCraft','hdl-workbench':'HDL Workbench',tracedraw:'TraceDraw',scriobh:'Scríobh',mathcraft2:'MathCraft2',subcraft:'SubCraft',transit:'Transit',paintcraft:'PaintCraft','paint-rs':'Paint.RS',cuepool:'CuePool',matcraft:'MatCraft',...integratedEditorNames,clothcraft:'ClothCraft',notecraft:'NoteCraft','i-success':'I-SUCCESS',narrator:'Narrator',...drakonApps,...learningGames,mathcraft:'MathCraft',weather:'Weather','weather-maps':'Weather Maps',wordcraft:'WordCraft',pdfcraft:'PdfCraft',gridcraft:'GridCraft',deckcraft:'DeckCraft',photocraft:'PhotoCraft',vectorcraft:'VectorCraft',figcraft:'FigCraft',anicraft:'AniCraft',lightcraft:'LightCraft',designcraft:'DesignCraft',soundcraft:'SoundCraft',filmcraft:'FilmCraft',effectcraft:'EffectCraft',cadcraft:'CADCraft',texturecraft:'TextureCraft',materialcraft:'MaterialCraft',sketchcraft:'SketchCraft',solidcraft:'SolidCraft',pcbcraft:'PCBCraft',fieldcraft:'FieldCraft',microduck:'Microduck','falling-blocks':'Falling Blocks (preview)','owl-companion':'Owl Companion (preview)','physics-playground':'Physics Playground (preview)','snake-garden':'Snake Garden (preview)','clockwork-room':'Clockwork Room (preview)','chess-study':'Chess Study (preview)',solitaire:'Solitaire (preview)','sky-courier':'Sky Courier (preview)','marble-works':'Marble Works (preview)','stack-balance':'Stack & Balance (preview)','crystal-defense':'Crystal Defense (preview)','drone-circuit':'Drone Circuit (preview)','reactive-control-desk':'Reactive Control Desk (preview)','story-cards':'Story Cards (preview)','expression-puppet':'Expression Puppet (preview)','rhythm-garden':'Rhythm Garden (preview)','lantern-leap':'Lantern Leap (preview)','garden-defense':'Garden Defense (preview)','pocket-rally':'Pocket Rally (preview)','sling-targets':'Sling Targets (preview)','gravity-pinball':'Gravity Pinball (preview)','kinetic-relay':'Kinetic Relay (preview)','tabletop-bot-arena':'Tabletop Bot Arena (preview)','pocket-golf':'Pocket Golf (preview)','target-garden':'Target Garden (preview)','orbital-courier':'Orbital Courier (preview)','clockwork-quest':'Clockwork Quest (preview)','memory-garden':'Memory Garden (preview)',browser:'Browser',terminal:'Terminal — guest',files:'Home — Files',text:'Untitled — Text Editor','document-editor':'Untitled — Document Editor','pdf-viewer':'PDF Viewer',spreadsheet:'Untitled — Spreadsheet','data-explorer':'Data Explorer','audio-editor':'Audio Editor','gcode-preview':'G-code Preview','excalidraw':'Excalidraw','svg-editor':'SVG-edit','diagrams-net':'diagrams.net',notebook:'Python Notebook','arduino-simulator':'Arduino Simulator','pico-simulator':'Pico Simulator','circuitjs':'Circuit Simulator','jsketcher':'jSketcher','electronics-design':'Electronics Design','digital-logic':'Digital Logic','embroidery-studio':'Embroidery Studio','stitch-converter':'Stitch Converter',replicad:'Replicad','kiri-moto':'Kiri:Moto','mesh-tool':'Mesh:Tool','image-editor':'Image Editor',calculator:'Calculator',help:'Desktop help'};
     const offset=(this.nextId%5)*35;
-    const side=this.windows.filter(n=>n.workspace===this.current&&!n.minimized&&n.tileSide).length%2?'right':'left';
-    const w={id:this.nextId++,app,title:title||personal?.name||names[app]||applicationName(app),workspace:this.current,x:170+offset,y:80+offset,w:820,h:540};
-    if(this.largeWorkspace()&&!wideEngineeringApps.has(app)){const used=new Set(this.windows.filter(n=>n.workspace===this.current&&!n.minimized&&Number.isInteger(n.tileSlot)).map(n=>n.tileSlot));w.tileSlot=[0,1,2,3].find(slot=>!used.has(slot))??this.nextId%4;}else w.tileSide=side;
+    const width=this.workWidth(),height=this.viewport.clientHeight;
+    const w={id:this.nextId++,app,title:title||personal?.name||names[app]||applicationName(app),workspace:this.current,
+      w:Math.min(820,Math.round(width*.8)),h:Math.min(540,Math.round(height*.8))};
+    w.x=Math.min(170+offset,Math.floor((width-w.w)/2));
+    w.y=Math.min(80+offset,Math.floor((height-w.h)/2));
+    this.toggleMaximize(w);
     if(personal)w.ownerSub=personal.ownerSub;
     if(['account-management','webos-chat','remote-desktop','mailcraft','ledger','gpu-text','image-studio'].includes(app))w.ownerSub=signedInSubject();
     this.windows.push(w);this.active=w.id;this.closePopups();this.render();return w;
@@ -1066,11 +1074,11 @@ class Desktop {
     const actions=[
       [w.rolled?'Unroll':'Roll up',w.rolled?'M5 9 L12 16 L19 9':'M5 16 L12 9 L19 16',()=>{w.rolled=!w.rolled;}],
       ['Minimize','M4 19 H20',()=>{w.minimized=true;this.active=null;}],
-      [w.restore?'Restore':'Maximize','M5 5 H19 V19 H5 Z',()=>{if(w.restore){Object.assign(w,w.restore);delete w.restore;}else{w.restore={x:w.x,y:w.y,w:w.w,h:w.h};Object.assign(w,{x:0,y:0,w:this.workWidth(),h:resolution[1]});}},'window-maximize'],
+      [w.restore?'Restore':'Maximize','M5 5 H19 V19 H5 Z',()=>this.toggleMaximize(w),'window-maximize'],
       ['Close','M5 5 L19 19 M19 5 L5 19',()=>{this.requestWindowClose(w);return false;}]
     ];
     actions.forEach(([name,path,action,controlClass])=>{
-      const b=button(name,()=>{if(action()===false)return;if(this.mobile&&!this.singleApp)w.mobileRect=windowRect(w);this.closePopups();this.render();if(this.singleApp&&w.minimized)this.root.querySelector('.app-menu-button')?.focus({preventScroll:true});},controlClass);b.title=name;
+      const b=button(name,()=>{if(action()===false)return;this.closePopups();this.render();if(this.singleApp&&w.minimized)this.root.querySelector('.app-menu-button')?.focus({preventScroll:true});},controlClass);b.title=name;
       const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 24 24');
       const p=document.createElementNS('http://www.w3.org/2000/svg','path');p.setAttribute('d',path);svg.append(p);b.append(svg);controls.append(b);
     });
@@ -1084,11 +1092,11 @@ class Desktop {
       const start={x:e.clientX,y:e.clientY,wx:w.x,wy:w.y,ww:w.w,wh:w.h};handle.setPointerCapture(e.pointerId);
       const move=event=>{
         const dx=(event.clientX-start.x)/this.scaleFactor,dy=(event.clientY-start.y)/this.scaleFactor;
-        if(!this.mobile&&(Math.abs(dx)>1||Math.abs(dy)>1)){delete w.tileSide;delete w.tileSlot;delete w.restore;}
+        if(Math.abs(dx)>1||Math.abs(dy)>1){delete w.desktopRect;delete w.tileSide;delete w.tileSlot;delete w.restore;}
         if(resize){w.w=Math.min(this.workWidth()-w.x,Math.max(Math.min(340,this.workWidth()),start.ww+dx));w.h=Math.min(resolution[1]-w.y,Math.max(this.config.titleHeight+90,start.wh+dy));win.style.width=w.w+'px';win.style.height=w.h+'px';}
         else{w.x=Math.max(0,Math.min(Math.max(0,this.workWidth()-w.w),start.wx+dx));w.y=Math.max(0,Math.min(resolution[1]-this.config.titleHeight,start.wy+dy));win.style.left=w.x+'px';win.style.top=w.y+'px';}
       };
-      const up=()=>{handle.removeEventListener('pointermove',move);handle.removeEventListener('pointerup',up);handle.removeEventListener('pointercancel',up);handle.removeEventListener('lostpointercapture',up);if(this.mobile)w.mobileRect=windowRect(w);this.scale();this.saveLayout();};
+      const up=()=>{handle.removeEventListener('pointermove',move);handle.removeEventListener('pointerup',up);handle.removeEventListener('pointercancel',up);handle.removeEventListener('lostpointercapture',up);this.scale();this.saveLayout();};
       handle.addEventListener('pointermove',move);handle.addEventListener('pointerup',up);handle.addEventListener('pointercancel',up);handle.addEventListener('lostpointercapture',up);
     });
   }
@@ -1368,12 +1376,7 @@ async function initializeSession(){
     const desktop = surfaces.get('Desktop');
     if (desktop && enabledApp('weather-maps') && !guestWeatherDismissed()) {
       const win = desktop.launch('weather-maps');
-      if (win) {
-        win.guestWeatherIntro = true;
-        win.restore = {x:win.x, y:win.y, w:win.w, h:win.h};
-        Object.assign(win, {x:0,y:0,w:desktop.workWidth(),h:resolution[1]});
-        desktop.render();
-      }
+      if (win) win.guestWeatherIntro = true;
     }
     if(!desktopLifecycle)void startSessionLifecycle(session,identityConfig);
     return;
