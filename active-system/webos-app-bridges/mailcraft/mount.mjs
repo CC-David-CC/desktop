@@ -1,3 +1,5 @@
+import {workspaceDrafts} from './drafts.mjs';
+
 export function mount(host) {
   const owner = host.storage.signedInSubject();
   const session = host.session();
@@ -41,6 +43,34 @@ export function mount(host) {
     status.textContent = message;
   }
 
+  let drafts;
+  const draftStatus = document.createElement('div');
+  draftStatus.setAttribute('role', 'status');
+  const draftMessage = document.createElement('span');
+  const retry = document.createElement('button');
+  retry.type = 'button';
+  retry.textContent = 'Retry save';
+  retry.onclick = () => { if (current()) void drafts.flush().catch(() => {}); };
+  const download = document.createElement('button');
+  download.type = 'button';
+  download.textContent = 'Download draft copy';
+  download.onclick = () => {
+    if (!current() || !drafts) return;
+    const url = URL.createObjectURL(drafts.snapshot());
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = 'MailCraft draft copy.json';
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  draftStatus.append(draftMessage, retry, download);
+  function draftNotice(message, recover) {
+    if (!current()) return;
+    draftMessage.textContent = message;
+    draftStatus.hidden = !message;
+    retry.hidden = download.hidden = !recover;
+  }
+  draftNotice('', false);
   const frame = document.createElement('iframe');
   frame.title = 'MailCraft mailbox';
   frame.referrerPolicy = 'no-referrer';
@@ -49,9 +79,23 @@ export function mount(host) {
     try {
       let initial = await issue();
       const address = initial.address;
+      const context = await host.storage.accountFileContext();
+      const checkDraftOwner = () => {
+        check();
+        if (!context.valid()) throw Error('The WebOS account changed.');
+      };
+      drafts = await workspaceDrafts({files:context.files, address, check:checkDraftOwner, notice:draftNotice});
+      checkDraftOwner();
+      window.addEventListener('beforeunload', event => {
+        if (current() && drafts.pending) {
+          event.preventDefault();
+          event.returnValue = '';
+        }
+      }, {signal:host.signal});
       const receive = event => {
         if (event.origin !== location.origin || event.source !== frame.contentWindow ||
             event.data !== 'mailcraft-awaiting-account' || !current()) return;
+        frame.contentWindow.mailcraftWebosDrafts = drafts.bridge;
         frame.contentWindow.mailcraftWebosTicket = async () => {
           check();
           if (initial) {
@@ -79,7 +123,7 @@ export function mount(host) {
       };
       window.addEventListener('message', receive, {signal: host.signal});
       frame.src = new URL('./native/index.html?empty&webgl', import.meta.url).href;
-      mailbox.append(status, frame);
+      mailbox.append(status, frame, draftStatus);
       element.replaceChildren(mailbox);
     } catch (error) {
       if (current()) {
@@ -95,6 +139,16 @@ export function mount(host) {
 
   return {
     element, ready,
+    async requestClose() {
+      if (!drafts) return true;
+      // A save key can complete in the native UI on the preceding frame.
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      if (!drafts.pending) return true;
+      try { await drafts.flush(); return true; }
+      catch {
+        return current() && window.confirm('Close MailCraft without saving your latest drafts? Choose Cancel to stay and download a copy.');
+      }
+    },
     dispose() { frame.remove(); },
     focus() { if (current()) frame.focus(); },
   };
