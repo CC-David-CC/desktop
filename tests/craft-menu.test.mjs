@@ -4,12 +4,14 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 
 const source=readFileSync(new URL('../active-system/app.js',import.meta.url),'utf8');
-const start=source.indexOf('const desktopMenu=['),policy=source.indexOf('function menuDisabledTitle(',start),end=source.indexOf('\nconst ',policy);
+const start=source.indexOf('const desktopMenu=['),end=source.indexOf('function applicationName(',start);
 const selected={WordCraft:'wordcraft',PdfCraft:'pdfcraft',GridCraft:'gridcraft',DeckCraft:'deckcraft',PhotoCraft:'photocraft',VectorCraft:'vectorcraft',DesignCraft:'designcraft',FigCraft:'figcraft',AniCraft:'anicraft',LightCraft:'lightcraft',FilmCraft:'filmcraft',EffectCraft:'effectcraft',SoundCraft:'soundcraft',CADCraft:'cadcraft',SolidCraft:'solidcraft',PCBCraft:'pcbcraft',FieldCraft:'fieldcraft',SketchCraft:'sketchcraft',TextureCraft:'texturecraft',MaterialCraft:'materialcraft'};
-function fixture(ids) {
-  const context=vm.createContext({reference:{icons:{}},viewerProfile:{speech:false},enabledApp:id=>ids.includes(id)});
+function fixture(ids,{previews=[],grants=[]}={}) {
+  const previewEnabled=id=>!previews.includes(id)||grants.includes(id);
+  const enabledApp=(id,includePreviews=false)=>ids.includes(id)&&(includePreviews||previewEnabled(id));
+  const context=vm.createContext({reference:{icons:{}},viewerProfile:{speech:false},enabledApp,previewEnabled});
   const names=source.slice(source.indexOf('const layerAccountApps='),source.indexOf('async function renewAccountSession('));
-  return vm.runInContext(names+'\n'+source.slice(start,end)+';({desktopMenu,applicationIds,menuDisabledTitle})',context);
+  return vm.runInContext(names+'\n'+source.slice(start,end)+';({desktopMenu,applicationIds,menuDisabledTitle,visibleMenuEntries,applicationMenuNames})',context);
 }
 function leaves(entries){return entries.flatMap(entry=>entry.children?leaves(entry.children):entry.separator?[]:[entry]);}
 
@@ -49,150 +51,48 @@ test('WebOS Building Modeler has its own qualified CAD launcher', () => {
   assert.equal(desktop.menuDisabledTitle(matches[0]), null);
 });
 
-test('Records launches from Office with its own package', () => {
-  const app = fixture(['records']);
-  const inOffice = f => f.desktopMenu.find(e => e.name === 'Office').children.find(e => e.name === 'Records');
-  assert.equal(inOffice(fixture([])),undefined);
-  assert.equal(app.applicationIds[inOffice(app).name],'records');
-  assert.equal(app.menuDisabledTitle(inOffice(app)),null);
+const managementPaths={
+  '':{'Turnover':'turnover','Field Service':'field-service','Property Management':'property-management'},
+  'Assets & Inventory':{'Asset Register':'asset-register','Fleet':'fleet','Inventory':'inventory'},
+  'Client Services':{'Childcare':'childcare','Contracts':'contracts','CRM':'crm','Help Desk':'help-desk','Legal Case Management':'legal-case-management'},
+  'Finance & Sales':{'Accounting':'accounting','Cap Table':'cap-table','Expenses':'expenses','Invoicing':'invoicing','Point of Sale':'point-of-sale'},
+  'People & Projects':{'Hiring':'hiring','ProjectCraft':'projectcraft','Shifts':'shifts','Time Tracking':'time-tracking'},
+  'Records & Reporting':{'Data Explorer (Perspective)':'data-explorer','MetricCraft':'metriccraft','Records':'records','Surveys':'surveys','Workspace Wiki':'workspace-wiki'},
+};
+
+for (const [section,apps] of Object.entries(managementPaths)) {
+  for (const [name,id] of Object.entries(apps)) {
+    test(name+' has one qualified launcher in Management'+(section?' / '+section:''),()=>{
+      const f=fixture([id]);
+      const menu=f.visibleMenuEntries(f.desktopMenu,true);
+      const top=menu.find(e=>e.name==='Management').children;
+      const group=section?top.find(e=>e.name===section).children:top;
+      const item=group.find(e=>e.name===name);
+      assert.ok(item);
+      assert.equal(f.applicationIds[item.name],id);
+      assert.equal(f.menuDisabledTitle(item),null);
+      assert.equal(leaves(menu).filter(e=>f.applicationIds[e.name]===id).length,1);
+      assert.equal(leaves(fixture([]).desktopMenu).some(e=>e.name===name),false);
+    });
+  }
+}
+
+test('account and preview visibility prune empty submenus at every level',()=>{
+  const ids=['turnover','field-service','accounting','hiring','records','metriccraft'];
+  const f=fixture(ids,{previews:['field-service','accounting','hiring','records'],grants:['accounting']});
+  const top=signed=>f.visibleMenuEntries(f.desktopMenu,signed).find(e=>e.name==='Management').children;
+  assert.deepEqual(Array.from(top(false),e=>e.name),['Finance & Sales','Records & Reporting']);
+  assert.deepEqual(Array.from(leaves(top(false)),e=>e.name),['Accounting','MetricCraft']);
+  assert.deepEqual(Array.from(leaves(top(true)),e=>e.name),['Turnover','Accounting','MetricCraft']);
+  const partial=fixture(['turnover','field-service'],{previews:['field-service']});
+  assert.equal(partial.visibleMenuEntries(partial.desktopMenu,false).some(e=>e.name==='Management'),false);
+  assert.equal(leaves(partial.visibleMenuEntries(partial.desktopMenu,true)).some(e=>e.name==='Field Service'),false);
 });
 
-test('Surveys has its own Office launcher', () => {
-  const desktop = fixture(['surveys']);
-  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Surveys');
-  assert.equal(desktop.applicationIds[item.name],'surveys');
-  assert.equal(desktop.menuDisabledTitle(item),null);
-});
-
-test('Workspace Wiki has its own Office launcher', () => {
-  const desktop = fixture(['workspace-wiki']);
-  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Workspace Wiki');
-  assert.equal(desktop.applicationIds[item.name],'workspace-wiki');
-  assert.equal(desktop.menuDisabledTitle(item),null);
-});
-
-test('Hiring has its own Office launcher', () => {
-  const desktop = fixture(['hiring']);
-  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Hiring');
-  assert.equal(desktop.applicationIds[item.name],'hiring');
-  assert.equal(desktop.menuDisabledTitle(item),null);
-});
-
-test('Shifts has its own Office launcher', () => {
-  const desktop = fixture(['shifts']);
-  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Shifts');
-  assert.equal(desktop.applicationIds[item.name],'shifts');
-  assert.equal(desktop.menuDisabledTitle(item),null);
-});
-
-test('Fleet has its own Office launcher', () => {
-  const desktop = fixture(['fleet']);
-  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Fleet');
-  assert.equal(desktop.applicationIds[item.name],'fleet');
-  assert.equal(desktop.menuDisabledTitle(item),null);
-});
-
-test('Asset Register has its own Office launcher', () => {
-  const desktop = fixture(['asset-register']);
-  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Asset Register');
-  assert.equal(desktop.applicationIds[item.name],'asset-register');
-  assert.equal(desktop.menuDisabledTitle(item),null);
-});
-
-test('Property Management has its own Office launcher', () => {
-  const desktop = fixture(['property-management']);
-  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Property Management');
-  assert.equal(desktop.applicationIds[item.name],'property-management');
-  assert.equal(desktop.menuDisabledTitle(item),null);
-});
-
-test('Childcare has its own Office launcher', () => {
-  const desktop = fixture(['childcare']);
-  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Childcare');
-  assert.equal(desktop.applicationIds[item.name],'childcare');
-  assert.equal(desktop.menuDisabledTitle(item),null);
-});
-
-test('Legal Case Management has its own Office launcher', () => {
-  const desktop = fixture(['legal-case-management']);
-  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Legal Case Management');
-  assert.equal(desktop.applicationIds[item.name],'legal-case-management');
-  assert.equal(desktop.menuDisabledTitle(item),null);
-});
-
-test('Field Service has its own Office launcher', () => {
-  const desktop = fixture(['field-service']);
-  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Field Service');
-  assert.equal(desktop.applicationIds[item.name],'field-service');
-  assert.equal(desktop.menuDisabledTitle(item),null);
-});
-
-test('Cap Table has its own Office launcher', () => {
-  const desktop = fixture(['cap-table']);
-  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Cap Table');
-  assert.equal(desktop.applicationIds[item.name],'cap-table');
-  assert.equal(desktop.menuDisabledTitle(item),null);
-});
-
-test('Point of Sale has its own Office launcher', () => {
-  const desktop = fixture(['point-of-sale']);
-  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Point of Sale');
-  assert.equal(desktop.applicationIds[item.name],'point-of-sale');
-  assert.equal(desktop.menuDisabledTitle(item),null);
-});
-
-test('Time Tracking has its own Office launcher', () => {
-  const desktop = fixture(['time-tracking']);
-  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Time Tracking');
-  assert.equal(desktop.applicationIds[item.name],'time-tracking');
-  assert.equal(desktop.menuDisabledTitle(item),null);
-});
-
-test('Inventory has its own Office launcher', () => {
-  const desktop = fixture(['inventory']);
-  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Inventory');
-  assert.equal(desktop.applicationIds[item.name],'inventory');
-  assert.equal(desktop.menuDisabledTitle(item),null);
-});
-
-test('CRM has its own Office launcher', () => {
-  const desktop = fixture(['crm']);
-  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='CRM');
-  assert.equal(desktop.applicationIds[item.name],'crm');
-  assert.equal(desktop.menuDisabledTitle(item),null);
-});
-
-test('Help Desk has its own Office launcher', () => {
-  const desktop = fixture(['help-desk']);
-  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Help Desk');
-  assert.equal(desktop.applicationIds[item.name],'help-desk');
-  assert.equal(desktop.menuDisabledTitle(item),null);
-});
-
-test('Contracts has its own Office launcher', () => {
-  const desktop = fixture(['contracts']);
-  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Contracts');
-  assert.equal(desktop.applicationIds[item.name],'contracts');
-  assert.equal(desktop.menuDisabledTitle(item),null);
-});
-
-test('Invoicing has its own Office launcher', () => {
-  const desktop = fixture(['invoicing']);
-  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Invoicing');
-  assert.equal(desktop.applicationIds[item.name],'invoicing');
-  assert.equal(desktop.menuDisabledTitle(item),null);
-});
-
-test('Expenses has its own Office launcher', () => {
-  const desktop = fixture(['expenses']);
-  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Expenses');
-  assert.equal(desktop.applicationIds[item.name],'expenses');
-  assert.equal(desktop.menuDisabledTitle(item),null);
-});
-
-test('Accounting has its own Office launcher', () => {
-  const desktop = fixture(['accounting']);
-  const item = desktop.desktopMenu.find(g=>g.name==='Office').children.find(e=>e.name==='Accounting');
-  assert.equal(desktop.applicationIds[item.name],'accounting');
-  assert.equal(desktop.menuDisabledTitle(item),null);
+test('nested launchers retain their public labels and field tools stay one tap under Management',()=>{
+  const ids=Object.values(managementPaths).flatMap(group=>Object.values(group));
+  const f=fixture(ids),top=f.visibleMenuEntries(f.desktopMenu,true).find(e=>e.name==='Management').children;
+  assert.deepEqual(Array.from(top.filter(e=>!e.children),e=>e.name),['Turnover','Field Service','Property Management']);
+  const explorer=leaves(top).find(e=>f.applicationIds[e.name]==='data-explorer');
+  assert.equal(f.applicationMenuNames.get(explorer),'Data Explorer (Perspective + DuckDB)');
 });

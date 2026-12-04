@@ -105,27 +105,27 @@ const learningGames = Object.freeze({
 const drakonApps = Object.freeze({'drakon-python':'DRAKON Python','drakon-javascript':'DRAKON JavaScript','drakon-bash':'DRAKON Bash'});
 const integratedEditors = [
   ['bimcraft','WebOS Building Modeler','CAD','replicad'],
-  ['accounting','Accounting','Office','document-editor'],
-  ['expenses','Expenses','Office','document-editor'],
-  ['invoicing','Invoicing','Office','document-editor'],
-  ['contracts','Contracts','Office','document-editor'],
-  ['help-desk','Help Desk','Office','document-editor'],
-  ['crm','CRM','Office','document-editor'],
-  ['inventory','Inventory','Office','document-editor'],
-  ['time-tracking','Time Tracking','Office','document-editor'],
-  ['point-of-sale','Point of Sale','Office','document-editor'],
-  ['cap-table','Cap Table','Office','document-editor'],
-  ['field-service','Field Service','Office','document-editor'],
-  ['legal-case-management','Legal Case Management','Office','document-editor'],
-  ['childcare','Childcare','Office','document-editor'],
-  ['property-management','Property Management','Office','document-editor'],
-  ['asset-register','Asset Register','Office','document-editor'],
-  ['fleet','Fleet','Office','document-editor'],
-  ['shifts','Shifts','Office','document-editor'],
-  ['hiring','Hiring','Office','document-editor'],
-  ['workspace-wiki','Workspace Wiki','Office','document-editor'],
-  ['surveys','Surveys','Office','document-editor'],
-  ['records','Records','Office','spreadsheet'],
+  ['accounting','Accounting','Finance & Sales','document-editor'],
+  ['expenses','Expenses','Finance & Sales','document-editor'],
+  ['invoicing','Invoicing','Finance & Sales','document-editor'],
+  ['contracts','Contracts','Client Services','document-editor'],
+  ['help-desk','Help Desk','Client Services','document-editor'],
+  ['crm','CRM','Client Services','document-editor'],
+  ['inventory','Inventory','Assets & Inventory','document-editor'],
+  ['time-tracking','Time Tracking','People & Projects','document-editor'],
+  ['point-of-sale','Point of Sale','Finance & Sales','document-editor'],
+  ['cap-table','Cap Table','Finance & Sales','document-editor'],
+  ['field-service','Field Service','Management','document-editor'],
+  ['legal-case-management','Legal Case Management','Client Services','document-editor'],
+  ['childcare','Childcare','Client Services','document-editor'],
+  ['property-management','Property Management','Management','document-editor'],
+  ['asset-register','Asset Register','Assets & Inventory','document-editor'],
+  ['fleet','Fleet','Assets & Inventory','document-editor'],
+  ['shifts','Shifts','People & Projects','document-editor'],
+  ['hiring','Hiring','People & Projects','document-editor'],
+  ['workspace-wiki','Workspace Wiki','Records & Reporting','document-editor'],
+  ['surveys','Surveys','Records & Reporting','document-editor'],
+  ['records','Records','Records & Reporting','spreadsheet'],
   ['sewing-pattern-drafter','Sewing Pattern Drafter','Crafts','cloth-pattern'],
   ['prosecraft','ProseCraft','Office','document-editor'],
   ['chiralcraft','ChiralCraft','CAD','replicad'],
@@ -136,6 +136,12 @@ const integratedEditors = [
 const integratedEditorNames = Object.fromEntries(integratedEditors.map(([id,name])=>[id,name]));
 const editorMenu = category => integratedEditors.filter(([id,,group])=>group===category && enabledApp(id,true))
   .map(([,name,,icon])=>({name,icon}));
+const byMenuName=(a,b)=>a.name.localeCompare(b.name,'en');
+function managementSection(name,icon,otherApps=[]) {
+  const children=[...editorMenu(name),...otherApps];
+  children.sort(byMenuName);
+  return {name,icon,children};
+}
 const accountDocumentNames=Object.freeze({lovecraft:'LoveCraft',freedawm:'FreeDAWm','metriccraft':'MetricCraft','projectcraft':'ProjectCraft','riscv-rust':'RISC-V Machine Lab','esp32sim':'ESP32 Firmware Lab','softfpga':'Virtual FPGA Board','circuit-lab':'Circuit Lab','opencadstudio':'OpenCADStudio','picasso-suite':'Picasso Suite','align':'Align','earthcraft':'EarthCraft','textcraft':'TextCraft','suhina':'Suhina','retake':'Retake','pro-wave':'Pro Wave','oxiguitar':'OxiGuitar','mixstudio':'MixStudio','lemon-studio':'Lemon Studio','honeydew':'Honeydew','procraft':'ProCraft','pixelcraft':'PixelCraft','chromaforge':'LightCraft Classic','firecraft':'FireCraft','oxybrush':'OxyBrush','humanmotioncraft':'HumanMotionCraft','hdl-workbench':'HDL Workbench',tracedraw:'TraceDraw',scriobh:'Scríobh',mathcraft2:'MathCraft2',subcraft:'SubCraft',transit:'Transit',paintcraft:'PaintCraft','paint-rs':'Paint.RS',cuepool:'CuePool',matcraft:'MatCraft',...integratedEditorNames,clothcraft:'ClothCraft',notecraft:'NoteCraft','i-success':'I-SUCCESS',narrator:'Narrator',...drakonApps,...learningGames,mathcraft:'MathCraft',text:'Text Editor',wordcraft:'WordCraft',pdfcraft:'PdfCraft',gridcraft:'GridCraft',deckcraft:'DeckCraft',photocraft:'PhotoCraft',vectorcraft:'VectorCraft',figcraft:'FigCraft',anicraft:'AniCraft',lightcraft:'LightCraft',designcraft:'DesignCraft',soundcraft:'SoundCraft',filmcraft:'FilmCraft',effectcraft:'EffectCraft',cadcraft:'CADCraft',texturecraft:'TextureCraft',materialcraft:'MaterialCraft',sketchcraft:'SketchCraft',solidcraft:'SolidCraft',pcbcraft:'PCBCraft',fieldcraft:'FieldCraft'});
 async function renewAccountSession(session){const client=sessionAccounts.get(session);if(!client)throw Error('Account session unavailable.');await client.renew();}
 async function logoutAccountSession(session){const client=sessionAccounts.get(session);if(client)await client.logout();}
@@ -398,7 +404,37 @@ function button(label, handler, cls = '') {
 function textButton(label, handler, cls = '') { const n=button(label,handler,cls);n.textContent=label;return n; }
 const desktopMenu=[
   {name:'Browser (in development)',icon:'browser',disabled:true,disabledTitle:'In development'},
-  {name:'Office',icon:'document-editor',children:[...(enabledApp('turnover')?[{name:'Turnover',icon:'turnover'}]:[]),...editorMenu('Office'),...(enabledApp('mailcraft')?[{name:'MailCraft',icon:'mailcraft'}]:[]),...(enabledApp('metriccraft')?[{name:'MetricCraft',icon:'help'}]:[]),...(enabledApp('lovecraft')?[{name:'LoveCraft',icon:'document-editor'}]:[]),...(enabledApp('projectcraft')?[{name:'ProjectCraft',icon:'help'}]:[]),...(enabledApp('textcraft')?[{name:'TextCraft',icon:'help'}]:[]),...(enabledApp('scriobh')?[{name:'Scríobh',icon:'document-editor'}]:[]),...(enabledApp('notecraft')?[{name:'NoteCraft',icon:'notebook'}]:[]),{name:'WordCraft',icon:'document-editor'},{name:'PdfCraft',icon:'pdf-viewer'},{name:'GridCraft',icon:'spreadsheet'},...(enabledApp('matcraft')?[{name:'MatCraft',icon:'spreadsheet'}]:[]),{name:'DeckCraft',icon:'document-editor'},{name:'DesignCraft',icon:'document-editor'},{name:'Text Editor',icon:'text'},{name:'Document Editor',icon:'document-editor'},{name:'Spreadsheet',icon:'spreadsheet'},{name:'Data Explorer (Perspective)',icon:'data-explorer'},{name:'PDF Viewer',icon:'pdf-viewer'}]},
+  {name:'Management',icon:'turnover',children:[
+    ...(enabledApp('turnover',true)?[{name:'Turnover',icon:'turnover'}]:[]),
+    ...editorMenu('Management'),
+    managementSection('Assets & Inventory','workbook'),
+    managementSection('Client Services','account-management'),
+    managementSection('Finance & Sales','ledger'),
+    managementSection('People & Projects','prototype-dashboard',
+      enabledApp('projectcraft',true)?[{name:'ProjectCraft',icon:'prototype-dashboard'}]:[]),
+    managementSection('Records & Reporting','report-chart',[
+      ...(enabledApp('data-explorer',true)?[{name:'Data Explorer (Perspective)',icon:'data-explorer'}]:[]),
+      ...(enabledApp('metriccraft',true)?[{name:'MetricCraft',icon:'report-chart'}]:[]),
+    ]),
+  ]},
+  {name:'Office',icon:'document-editor',children:[
+    ...editorMenu('Office'),
+    ...(enabledApp('mailcraft')?[{name:'MailCraft',icon:'mailcraft'}]:[]),
+    ...(enabledApp('lovecraft')?[{name:'LoveCraft',icon:'document-editor'}]:[]),
+    ...(enabledApp('textcraft')?[{name:'TextCraft',icon:'help'}]:[]),
+    ...(enabledApp('scriobh')?[{name:'Scríobh',icon:'document-editor'}]:[]),
+    ...(enabledApp('notecraft')?[{name:'NoteCraft',icon:'notebook'}]:[]),
+    {name:'WordCraft',icon:'document-editor'},
+    {name:'PdfCraft',icon:'pdf-viewer'},
+    {name:'GridCraft',icon:'spreadsheet'},
+    ...(enabledApp('matcraft')?[{name:'MatCraft',icon:'spreadsheet'}]:[]),
+    {name:'DeckCraft',icon:'document-editor'},
+    {name:'DesignCraft',icon:'document-editor'},
+    {name:'Text Editor',icon:'text'},
+    {name:'Document Editor',icon:'document-editor'},
+    {name:'Spreadsheet',icon:'spreadsheet'},
+    {name:'PDF Viewer',icon:'pdf-viewer'},
+  ].sort(byMenuName)},
   {name:'Weather & Maps',icon:'weather',children:[...(enabledApp('earthcraft')?[{name:'EarthCraft',icon:'help'}]:[]),{name:'Weather',icon:'weather'},{name:'Weather Maps',icon:'weather-maps'}]},
   ...(enabledApp('i-success')?[{name:'Learning',icon:'notebook',children:[{name:'I-SUCCESS',icon:'notebook'}]}]:[]),
   {name:'Programming',icon:'notebook',children:[...(enabledApp('riscv-rust')?[{name:'RISC-V Machine Lab',icon:'help'}]:[]),...Object.entries(drakonApps).filter(([id])=>enabledApp(id)).map(([icon,name])=>({name,icon})),...(enabledApp('mathcraft')?[{name:'MathCraft',icon:'mathcraft'}]:[]),...(enabledApp('mathcraft2')?[{name:'MathCraft2',icon:'notebook'}]:[]),{name:'Terminal',icon:reference.icons.terminal},...(enabledApp('terminal-arm64')?[{name:'Terminal (ARM64)',icon:reference.icons.terminal}]:[]),...(enabledApp('linux-x11')?[{name:'Linux X11',icon:reference.icons.terminal}]:[]),...(enabledApp('linux-x11-arm64')?[{name:'Linux X11 (ARM64)',icon:reference.icons.terminal}]:[]),{name:'Python Notebook — Browser',icon:'notebook'},{name:'Python Notebook — Linux (in development)',icon:'notebook',disabled:true,disabledTitle:'In development'}]},
@@ -456,19 +492,20 @@ const appIconOverrides = Object.freeze({
   earthcraft:'browser', 'riscv-rust':'electronics'
 });
 const applicationIconKeys = new Map();
-function collectApplicationIcons(entries, category) {
+function indexApplicationMenu(entries, category) {
   for (const entry of entries) {
     if (entry.children) {
-      collectApplicationIcons(entry.children, categoryIcons[entry.name] || entry.icon);
+      indexApplicationMenu(entry.children, categoryIcons[entry.name] || entry.icon);
       continue;
     }
     const app = applicationIds[entry.name];
     if (!app) continue;
+    const label=applicationMenuLabels.get(entry.name);
+    if(label)applicationMenuNames.set(entry,label);
     const key = appIconOverrides[app] || (entry.icon === 'help' && app !== 'help' ? category || entry.icon : entry.icon);
     if (key) applicationIconKeys.set(app,key);
   }
 }
-collectApplicationIcons(desktopMenu);
 function appIcon(app) {
   const key = applicationIconKeys.get(app);
   return key ? icon(key,!!reference.icons[key]||key.includes('/')) : icon(app);
@@ -507,7 +544,22 @@ const applicationDisplayNames=Object.freeze({turnover:['Turnover','Turnover'],'l
 const applicationMenuLabels=new Map(Object.values(applicationDisplayNames).map(([menu,label])=>[menu,label]));
 // Bind labels only to the static catalog entries, never similarly named personal apps.
 const applicationMenuNames=new WeakMap();
-for(const group of desktopMenu)for(const entry of group.children||[])if(applicationMenuLabels.has(entry.name))applicationMenuNames.set(entry,applicationMenuLabels.get(entry.name));
+indexApplicationMenu(desktopMenu);
+
+const signedInMenuApps=new Set(['turnover','mailcraft','account-management','webos-chat','remote-desktop']);
+function visibleMenuEntries(entries, signedIn) {
+  const visible=[];
+  for(const entry of entries) {
+    if(entry.children) {
+      const children=visibleMenuEntries(entry.children,signedIn);
+      if(children.length)visible.push({...entry,children});
+    } else {
+      const id=applicationIds[entry.name];
+      if(previewEnabled(id)&&(signedIn||!signedInMenuApps.has(id)))visible.push(entry);
+    }
+  }
+  return visible;
+}
 function applicationName(app,fallback=app){return applicationDisplayNames[app]?.[1]||fallback;}
 function displayedWindowTitle(w){
   if(w.catalogTitle)return w.catalogTitle+' — '+applicationName(w.app,accountDocumentNames[w.app]);
@@ -663,14 +715,7 @@ class Desktop {
   }
   applicationItems(){
     const apps=accountApplications();
-    const accountOnly=['Turnover','MailCraft','Account Management','WebOS Chat','Remote Desktop'];
-    const items=signedInSubject()?desktopMenu:desktopMenu.map(entry=>
-      entry.children?.some(child=>accountOnly.includes(child.name))
-        ? {...entry,children:entry.children.filter(child=>!accountOnly.includes(child.name))}
-        : entry);
-
-    const menu=previewApps.size?items.map(entry=>entry.children?
-      {...entry,children:entry.children.filter(child=>previewEnabled(applicationIds[child.name]))}:entry):items;
+    const menu=visibleMenuEntries(desktopMenu,!!signedInSubject());
     return apps.length?[{name:'YOUR APP HERE',icon:'prototype-canvas',children:apps.map(entry=>({name:entry.name,icon:entry.icon,action:()=>this.launch(entry.id)}))},...menu]:menu;
   }
   appAvailable(id){return enabledApp(id);}
