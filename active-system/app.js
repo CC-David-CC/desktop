@@ -1047,11 +1047,14 @@ class Desktop {
     const confirmation=mode==='register'?field('confirmation','Confirm password','password','new-password'):null;
     const offer=identityConfig?.codiCoin?.signupTerms;
     if(mode==='register'&&offer){
-      const cc=new Intl.NumberFormat();
-      form.append(make('p','account-hint',cc.format(offer.welcome)+' trial CC and four hours of access. Each four-hour renewal costs '
-        +cc.format(offer.renewalPrice)+' CC. The first '+offer.periods+' four-hour '+(offer.periods===1?'period is':'periods are')
-        +' covered. '+cc.format(offer.protected)+' CC is reserved for renewals and '+cc.format(offer.serviceAvailable)
-        +' CC is available for services. If funds run out, you have '+offer.recoveryDays+' days to recharge or export your work.'));
+      const cc=new Intl.NumberFormat(), hours=offer.periods*offer.periodHours;
+      const term=hours%24===0?(hours===24?'1 day':hours/24+' days'):hours+' hours';
+      const funds=offer.periods===1?'All '+cc.format(offer.serviceAvailable)+' CC is available for services.':
+        cc.format(offer.protected)+' CC is reserved for renewals and '+cc.format(offer.serviceAvailable)+' CC is available for services.';
+      const recovery=offer.recoveryDays===1?'24 hours':offer.recoveryDays+' days';
+      form.append(make('p','account-hint','You receive '+cc.format(offer.welcome)+' trial CC and '+term+' of guaranteed access. '
+        +'The first four hours are included. Each four-hour renewal costs '+cc.format(offer.renewalPrice)+' CC. '+funds
+        +' If a renewal is unfunded, you have '+recovery+' to recharge or export your work.'));
     }
     form.append(make('p','account-hint',mode==='register'?'Username: 3–28 letters or numbers, starting with a letter. Password: 4–32 characters.':'Enter your username and password.'));
     const error=make('p','account-error');error.setAttribute('role','alert');form.append(error);
