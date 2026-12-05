@@ -315,3 +315,5 @@ body { background: var(--desktop-surface); }
   background: var(--desktop-raised);
   border-color: var(--desktop-border);
 }
+
+.single-app-phone .window[data-app-id="analog-workbench"] .window-maximize {display:inline-flex}

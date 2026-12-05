@@ -219,7 +219,7 @@ async function guestFileContext(){
 }
 // One account-bound picker for desktop apps; no host-computer picker is used.
 async function pickStorageFile(loadContext,{extensions=[],signal,foldersOnly=false}={}){
- if(!Array.isArray(extensions)||extensions.some(x=>typeof x!=='string'||!(x.length<=32&&/^\.[a-z0-9]+(?:[-.][a-z0-9]+)*$/i.test(x))))throw Error('Invalid file filter.');
+ if(!Array.isArray(extensions)||extensions.some(x=>typeof x!=='string'||!(x.length<=32&&/^\.[a-z0-9]+(?:[-._][a-z0-9]+)*$/i.test(x))))throw Error('Invalid file filter.');
  if(signal?.aborted)return null;const context=await loadContext();if(signal?.aborted||!context.valid())return null;
  const dialog=document.createElement('dialog');dialog.className='codi-file-picker';dialog.setAttribute('aria-label',foldersOnly?'Choose folder in My files':'Choose from My files');
  const heading=make('h2','',foldersOnly?'Choose a folder':'Choose from My files'),location=make('div','codi-picker-location'),list=make('div','codi-picker-list'),status=make('div','app-status'),bar=make('div','codi-picker-bar');let dir='/',closed=false,revision=0,finish,unsubscribe=()=>{},rendered='';
