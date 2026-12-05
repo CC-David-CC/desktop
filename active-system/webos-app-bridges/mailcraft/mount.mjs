@@ -50,76 +50,6 @@ export function mount(host) {
     deliveryStatus.textContent = message;
     deliveryStatus.hidden = !message;
   }
-  const outsideMail = document.createElement('button');
-  outsideMail.type = 'button';
-  outsideMail.textContent = 'Outside mail';
-  outsideMail.style.cssText = 'align-self:flex-end;margin:4px 8px';
-  function openInboundBudget(context) {
-    check();
-    if (!context.valid() || outsideMail.disabled) return;
-    outsideMail.disabled = true;
-    const dialog = document.createElement('dialog');
-    dialog.setAttribute('aria-label', 'Outside mail');
-    dialog.style.cssText = 'width:min(25rem,90vw);max-height:85dvh;overflow:auto';
-    const title = document.createElement('h2');
-    title.textContent = 'Outside mail';
-    const description = document.createElement('p');
-    description.textContent = 'Each delivered message costs 1 CC. Set the daily limit to 0 to turn off outside mail. The limit resets at midnight UTC.';
-    const form = document.createElement('form');
-    const cap = document.createElement('input');
-    cap.type = 'number';
-    cap.required = true;
-    cap.min = '0';
-    cap.max = '2147483647';
-    cap.step = '1';
-    cap.disabled = true;
-    const label = document.createElement('label');
-    label.append('Daily limit (CC) ', cap);
-    const saved = document.createElement('p');
-    saved.setAttribute('role', 'status');
-    saved.textContent = 'Checking your outside mail limit…';
-    const save = document.createElement('button');
-    save.type = 'submit';
-    save.textContent = 'Save limit';
-    save.disabled = true;
-    const close = document.createElement('button');
-    close.type = 'button';
-    close.textContent = 'Close';
-    const dismiss = () => dialog.close();
-    close.addEventListener('click', dismiss);
-    host.signal.addEventListener('abort', dismiss, {once:true});
-    dialog.addEventListener('close', () => {
-      host.signal.removeEventListener('abort', dismiss);
-      outsideMail.disabled = false;
-      dialog.remove();
-    }, {once:true});
-    const active = () => dialog.open && current() && context.valid();
-    async function readLimit(prefix = '') {
-      const budget = await context.files.request('inbound-settings', {resource: 'mailcraft'});
-      if (!active()) return;
-      cap.value = budget.cap;
-      cap.disabled = save.disabled = !budget.permission;
-      saved.textContent = budget.permission ? prefix + budget.used + ' CC charged or reserved today.' : 'Outside mail needs account approval.';
-    }
-    form.addEventListener('submit', async event => {
-      event.preventDefault();
-      if (!active() || save.disabled) return;
-      save.disabled = true;
-      try {
-        await context.files.request('inbound-budget', {resource: 'mailcraft', cap: cap.valueAsNumber});
-        if (active()) await readLimit('Limit saved. ');
-      } catch (error) {
-        if (!active()) return;
-        saved.textContent = error.message;
-        save.disabled = false;
-      }
-    });
-    form.append(label, saved, save, close);
-    dialog.append(title, description, form);
-    element.append(dialog);
-    dialog.showModal();
-    void readLimit().catch(error => { if (active()) saved.textContent = error.message; });
-  }
   async function reviewDelivery(makeQuote, context) {
     check();
     const {workspaces} = await context.files.request('billing-workspaces', {resource: 'mailcraft'});
@@ -164,7 +94,7 @@ export function mount(host) {
         if (quote.funding.regular !== '0') wallets.push(quote.funding.regular + ' regular CC');
         details.textContent = quote.local + ' local · ' + quote.external + ' outside · ' + quote.total + ' CC from ' +
           quote.funding.payerName + (wallets.length ? ' · ' + wallets.join(' and ') : '') + '. ' +
-          (quote.external ? 'Each attempt at the paid relay costs 100 CC, including a rejection. ' : '') +
+          (quote.external ? 'Each outside recipient costs 100 CC once the paid relay is reached, including a rejection. ' : '') +
           (quote.funding.available ? '' : 'The funding wallet needs more available CC.');
         send.disabled = !quote.funding.available;
       } catch (error) {
@@ -274,10 +204,6 @@ export function mount(host) {
       window.addEventListener('message', receive, {signal: host.signal});
       frame.src = new URL('./native/index.html?empty&webgl', import.meta.url).href;
       mailbox.append(status);
-      if (initial.inboundBudget === true) {
-        outsideMail.addEventListener('click', () => openInboundBudget(context), {signal:host.signal});
-        mailbox.append(outsideMail);
-      }
       mailbox.append(deliveryStatus, frame, draftStatus);
       element.replaceChildren(mailbox);
     } catch (error) {
