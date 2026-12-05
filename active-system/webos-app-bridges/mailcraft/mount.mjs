@@ -75,6 +75,10 @@ export function mount(host) {
     cap.disabled = true;
     const label = document.createElement('label');
     label.append('Daily limit (CC) ', cap);
+    const payer = document.createElement('select');
+    payer.disabled = true;
+    const payerLabel = document.createElement('label');
+    payerLabel.append('Charge to ', payer);
     const saved = document.createElement('p');
     saved.setAttribute('role', 'status');
     saved.textContent = 'Checking your outside mail limit…';
@@ -94,19 +98,34 @@ export function mount(host) {
       dialog.remove();
     }, {once:true});
     const active = () => dialog.open && current() && context.valid();
+    let savedPayer = '';
     async function readLimit(prefix = '') {
       const budget = await context.files.request('inbound-settings', {resource: 'mailcraft'});
       if (!active()) return;
+      const sponsors = budget.sponsors ?? [];
+      payer.replaceChildren(new Option('My wallet', ''));
+      for (const sponsor of sponsors) {
+        payer.append(new Option(sponsor.name + (sponsor.canCover ? '' : ' (paused)'), sponsor.id));
+      }
+      savedPayer = budget.sponsorship ?? '';
+      payer.value = savedPayer;
       cap.value = budget.cap;
-      cap.disabled = save.disabled = !budget.permission;
-      saved.textContent = budget.permission ? prefix + budget.used + ' CC charged or reserved today.' : 'Outside mail needs account approval.';
+      cap.disabled = payer.disabled = save.disabled = !budget.permission;
+      const paused = sponsors.find(sponsor => sponsor.id === budget.sponsorship && !sponsor.canCover);
+      saved.textContent = budget.permission ?
+        prefix + budget.used + ' CC charged or reserved today.' +
+          (paused && budget.cap ? ' Outside mail is paused. Choose a payer that can cover the next delivery.' : '') :
+        'Outside mail needs account approval.';
     }
     form.addEventListener('submit', async event => {
       event.preventDefault();
       if (!active() || save.disabled) return;
       save.disabled = true;
       try {
-        await context.files.request('inbound-budget', {resource: 'mailcraft', cap: cap.valueAsNumber});
+        await context.files.request('inbound-budget', {
+          resource: 'mailcraft', cap: cap.valueAsNumber,
+          ...(payer.value === savedPayer ? {} : {sponsorship: payer.value || null}),
+        });
         if (active()) await readLimit('Limit saved. ');
       } catch (error) {
         if (!active()) return;
@@ -114,7 +133,7 @@ export function mount(host) {
         save.disabled = false;
       }
     });
-    form.append(label, saved, save, close);
+    form.append(label, payerLabel, saved, save, close);
     dialog.append(title, description, form);
     element.append(dialog);
     dialog.showModal();
