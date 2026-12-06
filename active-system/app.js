@@ -548,7 +548,7 @@ const applicationMenuLabels=new Map(Object.values(applicationDisplayNames).map((
 const applicationMenuNames=new WeakMap();
 indexApplicationMenu(desktopMenu);
 
-const signedInMenuApps=new Set(['turnover','town-clerk','mailcraft','account-management','webos-chat','remote-desktop']);
+const signedInMenuApps=new Set(['turnover','mailcraft','account-management','webos-chat','remote-desktop']);
 function visibleMenuEntries(entries, signedIn) {
   const visible=[];
   for(const entry of entries) {
@@ -944,7 +944,6 @@ class Desktop {
   }
   launch(app,title) {
     if(!enabledApp(app)){feedback('This app is not enabled in this test release.');return null;}
-    if(app==='town-clerk'&&!signedInSubject()){feedback('Sign in to open Town Clerk.');return null;}
     if(app==='turnover'&&!signedInSubject()){feedback('Sign in to view assigned turnovers.');return null;}
     if(app==='remote-desktop'&&!signedInSubject()){feedback('Sign in to use Remote Desktop.');return null;}
     if(['gpu-text','image-studio'].includes(app)&&!signedInSubject()){feedback('Sign in to use GPU apps.');return null;}
