@@ -57,7 +57,7 @@ const managementPaths={
   'Client Services':{'Childcare':'childcare','Contracts':'contracts','CRM':'crm','Help Desk':'help-desk','Legal Case Management':'legal-case-management'},
   'Finance & Sales':{'Accounting':'accounting','Cap Table':'cap-table','Expenses':'expenses','Invoicing':'invoicing','Point of Sale':'point-of-sale'},
   'People & Projects':{'Hiring':'hiring','ProjectCraft':'projectcraft','Shifts':'shifts','Time Tracking':'time-tracking'},
-  'Records & Reporting':{'Data Explorer (Perspective)':'data-explorer','MetricCraft':'metriccraft','Records':'records','Surveys':'surveys','Workspace Wiki':'workspace-wiki'},
+  'Records & Reporting':{'Data Explorer (Perspective)':'data-explorer','MetricCraft':'metriccraft','Records':'records','Surveys':'surveys','Town Clerk':'town-clerk','Workspace Wiki':'workspace-wiki'},
 };
 
 for (const [section,apps] of Object.entries(managementPaths)) {
