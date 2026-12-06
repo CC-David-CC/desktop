@@ -1502,12 +1502,11 @@ async function initializeSession(){
   void accountServices.restoreTextRecovery({desktops:[...surfaces.values()],accountId:session.public.sub,valid:()=>currentSession===session&&signedInSubject()===session.public.sub});
   void accountServices.restoreWordcraftRecovery({desktops:[...surfaces.values()],accountId:session.public.sub,valid:()=>currentSession===session&&signedInSubject()===session.public.sub});
   void accountServices.restorePdfcraftRecovery({desktops:[...surfaces.values()],accountId:session.public.sub,valid:()=>currentSession===session&&signedInSubject()===session.public.sub});
-  if(enabledApp('gridcraft'))void accountServices.restoreGridcraftRecovery({desktops:[...surfaces.values()],accountId:session.public.sub,valid:()=>currentSession===session&&signedInSubject()===session.public.sub});
-  if(enabledApp('deckcraft'))void accountServices.restoreDeckcraftRecovery({desktops:[...surfaces.values()],accountId:session.public.sub,valid:()=>currentSession===session&&signedInSubject()===session.public.sub});
-  for(const app of layerAccountApps){
+  // Incremental viewer releases can include an app without its optional desktop recovery export.
+  for(const app of ['gridcraft','deckcraft',...layerAccountApps]){
     if(!enabledApp(app))continue;
     const restore=accountServices['restore'+app[0].toUpperCase()+app.slice(1)+'Recovery'];
-    void restore({desktops:[...surfaces.values()],accountId:session.public.sub,valid:()=>currentSession===session&&signedInSubject()===session.public.sub});
+    if(typeof restore==='function')void restore({desktops:[...surfaces.values()],accountId:session.public.sub,valid:()=>currentSession===session&&signedInSubject()===session.public.sub});
   }
   refreshTerminals();
   if(identityConfig.desktopLifecycle)void startSessionLifecycle(session,identityConfig);
@@ -1899,7 +1898,8 @@ async function initializeWithRecovery(){
     await initializeSession();bootRecovery?.stop();bootRecovery=null;
   }catch(error){
     clearInterval(identityTimer);identityTimer=null;
-    if(currentSession&&sessionAccounts.has(currentSession))logoutAccountSession(currentSession).catch(()=>{});currentSession=null;
+    // A local startup retry does not end the remembered account session shared by other tabs.
+    currentSession=null;
     feedback('Waiting for server: '+error.message);
     if(!bootRecovery){
       try{const {startLifecycle}=await import('./assets/desktop/lifecycle.mjs'),base=new URL('.',document.baseURI).pathname.replace(/\/$/,'');bootRecovery=startLifecycle({config:{identity:{apiBase:base+'/api/v1'},desktopLifecycle:{version:'codi-desktop-lifecycle/1',statusPath:base+'/api/v1/desktop-status'}},roots:()=>[document.querySelector('#previews'),document.querySelector('#voice-control')],getGuestLink:()=>false,hasRunningGuest:()=>false,initiallyDisconnected:true});}
