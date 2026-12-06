@@ -60,6 +60,46 @@ const previewSessions=new WeakMap();
 const previewEnabled=id=>!previewApps.has(id)||!!previewSessions.get(currentSession)?.apps.has(id);
 const enabledApp=(id,includePreviews=false)=>viewerProfile.apps.includes(id)&&(includePreviews||previewEnabled(id));
 
+if (typeof BroadcastChannel !== 'undefined') {
+  const wordcraftSaves = new BroadcastChannel('webos-wordcraft-saves');
+  wordcraftSaves.onmessage = async ({data}) => {
+    if (!data || !signedInSubject() || data.owner !== signedInSubject() ||
+        typeof data.path !== 'string' || !/^[a-f0-9]{64}$/.test(data.sha256)) return;
+    for (const desktop of surfaces.values()) {
+      for (const w of desktop.windows) {
+        const binding = w.launchContext;
+        if (w.app !== 'wordcraft' || binding?.owner !== data.owner || binding.path !== data.path ||
+            binding.sha256 === data.sha256) continue;
+        const win = desktop.root.querySelector('[data-window="' + w.id + '"]');
+        const view = win?.appView;
+        if (!view?.lifecycle) continue;
+        let lease;
+        try {
+          const context = await serverFileContext();
+          const version = await context.files.request('version', {path: data.path});
+          if (!context.valid() || version.sha256 !== data.sha256 || w.launchContext !== binding) continue;
+          lease = await view.lifecycle.quiesce();
+          if (!context.valid() || w.launchContext !== binding || win.appView !== view) continue;
+          if (view.lifecycle.snapshot().dirty) {
+            feedback('AI Chat saved a newer revision of ' + data.path + '. Your unsaved WordCraft edits are still open.');
+            continue;
+          }
+          await view.lifecycle.commitClose();
+          if (!context.valid() || w.launchContext !== binding || win.appView !== view) continue;
+          desktop.updateAccountFileBinding(w, {owner:data.owner, path:data.path, sha256:version.sha256});
+          disposePublicAppView(win, 'Reload saved WordCraft revision');
+          win.remove();
+          desktop.render();
+        } catch {
+          if (w.launchContext === binding) feedback('AI Chat saved ' + data.path + '. Reopen it from Files to see the new revision.');
+        } finally {
+          lease?.release();
+        }
+      }
+    }
+  };
+}
+
 async function refreshPreviewApps(){
   const session=currentSession;
   if(!previewApps.size||!signedInSubject())return;
