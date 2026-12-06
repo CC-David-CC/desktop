@@ -942,7 +942,12 @@ class Desktop {
     const w=this.launch('pdf-viewer',(name.split('/').pop()||'Document')+' — Print preview');
     w.ownerSub=owner;w.previewBytes=new Uint8Array(bytes);this.render();return w;
   }
-  launch(app,title) {
+  openManagedRecord(app,record) {
+    if(!signedInSubject()||!['property-management','field-service','asset-register','inventory'].includes(app)
+      ||!record||typeof record!=='object'||Array.isArray(record))throw Error('Choose an accessible managed record.');
+    return this.launch(app,undefined,Object.freeze({...record}));
+  }
+  launch(app,title,recordContext) {
     if(!enabledApp(app)){feedback('This app is not enabled in this test release.');return null;}
     if(app==='turnover'&&!signedInSubject()){feedback('Sign in to view assigned turnovers.');return null;}
     if(app==='remote-desktop'&&!signedInSubject()){feedback('Sign in to use Remote Desktop.');return null;}
@@ -958,6 +963,7 @@ class Desktop {
     const width=this.workWidth(),height=this.viewport.clientHeight;
     const w={id:this.nextId++,app,title:title||personal?.name||names[app]||applicationName(app),workspace:this.current,
       w:Math.min(820,Math.round(width*.8)),h:Math.min(540,Math.round(height*.8))};
+    if(recordContext)w.recordContext=recordContext;
     w.x=Math.min(170+offset,Math.floor((width-w.w)/2));
     w.y=Math.min(80+offset,Math.floor((height-w.h)/2));
     this.toggleMaximize(w);
