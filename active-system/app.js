@@ -926,6 +926,14 @@ class Desktop {
     if(name==='End session'){endSession();return;}
     const app=applicationIds[name];
     if(!app)return;
+    if(app==='weather-maps' && currentSession?.public.kind==='anonymous'){
+      const intro=this.windows.find(w=>w.app===app && w.guestWeatherIntro && !w.guestWeatherClaimed && w.workspace===this.current);
+      if(intro){
+        intro.guestWeatherClaimed=true;
+        this.activateWindow(intro);
+        return;
+      }
+    }
     this.launch(app);
   }
   activateWindow(w){
@@ -1494,7 +1502,8 @@ async function initializeSession(){
   for(const surface of surfaces.values()){surface.restoreLayout();surface.render();}
   if (session.public.kind === 'anonymous') {
     const desktop = surfaces.get('Desktop');
-    if (desktop && enabledApp('weather-maps') && !guestWeatherDismissed()) {
+    if (desktop && enabledApp('weather-maps') && !guestWeatherDismissed() &&
+        !desktop.windows.some(w => w.app === 'weather-maps')) {
       const win = desktop.launch('weather-maps');
       if (win) win.guestWeatherIntro = true;
     }
