@@ -26,6 +26,11 @@ test('touch opening does not request an on-screen keyboard', () => {
   assert.equal(open('text', true).focusWhenReady, undefined);
 });
 
+test('Calculator requests initial focus only with a fine pointer', () => {
+  assert.equal(open('calculator', false).focusWhenReady, true);
+  assert.equal(open('calculator', true).focusWhenReady, undefined);
+});
+
 test('other applications retain their initial focus behavior', () => {
   assert.equal(open('files', false).focusWhenReady, undefined);
 });

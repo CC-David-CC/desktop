@@ -1038,7 +1038,7 @@ class Desktop {
     const w={id:this.nextId++,app,title:title||personal?.name||names[app]||applicationName(app),workspace:this.current,
       w:Math.min(820,Math.round(width*.8)),h:Math.min(540,Math.round(height*.8))};
     if(recordContext)w.recordContext=recordContext;
-    if(app==='text' && !matchMedia('(pointer: coarse)').matches)w.focusWhenReady=true;
+    if((app==='text'||app==='calculator') && !matchMedia('(pointer: coarse)').matches)w.focusWhenReady=true;
     w.x=Math.min(170+offset,Math.floor((width-w.w)/2));
     w.y=Math.min(80+offset,Math.floor((height-w.h)/2));
     this.toggleMaximize(w);
