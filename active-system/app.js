@@ -927,14 +927,6 @@ class Desktop {
     if(name==='End session'){endSession();return;}
     const app=applicationIds[name];
     if(!app)return;
-    if(app==='weather-maps' && currentSession?.public.kind==='anonymous'){
-      const intro=this.windows.find(w=>w.app===app && w.guestWeatherIntro && !w.guestWeatherClaimed && w.workspace===this.current);
-      if(intro){
-        intro.guestWeatherClaimed=true;
-        this.activateWindow(intro);
-        return;
-      }
-    }
     this.launch(app);
   }
   activateWindow(w){
@@ -1188,7 +1180,6 @@ class Desktop {
       if(!this.windows.includes(w)||pendingLocalWrite())return;
       if(w.app==='terminal')closeTerminal(w.id);
       if(w.previewBytes)w.previewBytes.fill(0);
-      if(w.guestWeatherIntro)rememberGuestWeatherDismissal();
       this.windows=this.windows.filter(n=>n.id!==w.id);
       if(this.active===w.id)this.active=null;
       this.render();
@@ -1473,15 +1464,6 @@ function loadAccountPanelPins(){
   panelPins.reset(signedInSubject()&&serverFilesAvailable()?serverFileContext:null);
   void panelPins.refresh().catch(error=>feedback('Could not load the app bar. '+error.message));
 }
-const guestWeatherDismissalKey='webos:guest-weather-maps-dismissed';
-function guestWeatherDismissed(){
-  try{return localStorage.getItem(guestWeatherDismissalKey)==='1';}
-  catch{return false;}
-}
-function rememberGuestWeatherDismissal(){
-  try{localStorage.setItem(guestWeatherDismissalKey,'1');}
-  catch{/* Browser preferences are unavailable. */}
-}
 async function initializeSession(){
   const response=await fetch('config.json',{cache:'no-store'});
   if(!response.ok)throw Error('Identity configuration could not be loaded.');
@@ -1514,12 +1496,6 @@ async function initializeSession(){
   if(identityConfig.identity.mode==='server')identityTimer=setInterval(maintainIdentity,30000);
   for(const surface of surfaces.values()){surface.restoreLayout();surface.render();}
   if (session.public.kind === 'anonymous') {
-    const desktop = surfaces.get('Desktop');
-    if (desktop && enabledApp('weather-maps') && !guestWeatherDismissed() &&
-        !desktop.windows.some(w => w.app === 'weather-maps')) {
-      const win = desktop.launch('weather-maps');
-      if (win) win.guestWeatherIntro = true;
-    }
     if(!desktopLifecycle)void startSessionLifecycle(session,identityConfig);
     return;
   }

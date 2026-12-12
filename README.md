@@ -74,6 +74,6 @@ colors, rail order or account-file server behavior changes for this feature.
 
 ## Browser compatibility and launch behavior
 
-Local Chromium 141 tests on 2026-12-12 exercised the normal WebOS launcher with Intel UHD 620 and SwiftShader. Both renderers supported guest Weather Maps window reuse and zoom on desktop. Files navigation, Text Editor and Calculator ran at 390 and 1366 CSS pixels on Intel graphics and at 390, 820 and 1366 on SwiftShader. Narrow layouts used emulated touch. These workflows did not require a dedicated GPU. Each application still needs its own graphics checks.
+Local Chromium 141 tests on 2026-12-12 exercised the normal WebOS launcher with Intel UHD 620 and SwiftShader. Both renderers supported zoom on desktop in Weather Maps. New guests start with Apps visible. Open Weather or Weather Maps under **Weather & Maps** when needed. Signed-in users keep their saved layout and preferred forecast city. Files navigation, Text Editor and Calculator ran at 390 and 1366 CSS pixels on Intel graphics and at 390, 820 and 1366 on SwiftShader. Narrow layouts used emulated touch. These workflows did not require a dedicated GPU. Each application still needs its own graphics checks.
 
 The Files title follows the active folder. Text Editor and Calculator request typing focus on keyboard desktops. Touch users tap to edit. If a different window becomes active while the app loads, Desktop checks the active workspace and window before offering focus. Run `node --test tests/*.test.mjs` for component checks.

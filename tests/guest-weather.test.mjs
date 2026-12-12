@@ -5,47 +5,51 @@ import vm from 'node:vm';
 
 const script = readFileSync(new URL('../active-system/app.js', import.meta.url), 'utf8');
 const method = script.slice(script.indexOf('  launchEntry(entry) {'), script.indexOf('  activateWindow(w){'));
-const intro = script.slice(script.indexOf("    if (desktop && enabledApp('weather-maps')"),
-  script.indexOf('    if(!desktopLifecycle)void startSessionLifecycle'));
-assert(method && intro);
+const init = script.slice(script.indexOf('async function initializeSession()'));
+const guest = init.slice(init.indexOf("  if (session.public.kind === 'anonymous') {"),
+  init.indexOf('  void accountServices.restoreTextRecovery('));
+assert(method && guest);
 
-function fixture(kind='anonymous') {
-  const profile = {currentSession:{public:{kind}}, applicationIds:{Map:'weather-maps',Files:'files'},
-    enabledApp:()=>true, guestWeatherDismissed:()=>false};
-  const calls=[];
+function fixture(kind='anonymous', running=false) {
+  const session={public:{kind}}, calls=[];
+  const profile={currentSession:session, applicationIds:{Map:'weather-maps',Weather:'weather',Files:'files'}};
   const desktop = {windows:[], current:1, ...vm.runInNewContext('({'+method+'})',profile),
     launch(app) {
-      calls.push('launch '+app);
+      calls.push(app);
       const w={app,workspace:this.current};this.windows.push(w);return w;
-    },
-    activateWindow(w) { calls.push('show '+w.app); w.minimized=false; }};
-  return {desktop,calls,start:()=>vm.runInNewContext(intro,{...profile,desktop})};
+    }};
+  const start=()=>vm.runInNewContext('(()=>{'+guest+'})()',{
+    ...profile,session,identityConfig:{},desktopLifecycle:running,enabledApp:()=>true,
+    surfaces:new Map([['Desktop',desktop]]),
+    startSessionLifecycle(seen){assert.equal(seen,session);calls.push('session');}
+  });
+  return {desktop,calls,start};
 }
 
-test('first menu request reuses the automatic guest map and a second request is deliberate', () => {
+test('new guests start the session without launching apps or reading dismissal preferences', () => {
   const {desktop,calls,start}=fixture();
   start();
-  desktop.windows[0].minimized=true;
+  assert.deepEqual(calls,['session']);
+  assert.equal(desktop.windows.length,0);
+  assert.ok(!script.includes('webos:guest-weather-maps-dismissed'));
+});
+
+test('starting the guest session preserves a window opened during startup', () => {
+  const {desktop,calls,start}=fixture();
   desktop.launchEntry({name:'Map'});
+  start();
+  assert.deepEqual(calls,['weather-maps','session']);
   assert.equal(desktop.windows.length,1);
-  assert.equal(desktop.windows[0].minimized,false);
-  assert.equal(desktop.windows[0].guestWeatherIntro,true);
-  desktop.launchEntry({name:'Map'});
-  assert.deepEqual(calls,['launch weather-maps','show weather-maps','launch weather-maps']);
 });
 
-test('manual opening before guest startup does not get covered by a new map', () => {
-  const {desktop,calls,start}=fixture();
-  desktop.launchEntry({name:'Map'});
-  start();
-  assert.deepEqual(calls,['launch weather-maps']);
-});
-
-test('other workspaces, other apps and registered sessions keep normal launch behavior', () => {
-  for (const [kind,workspace,entry] of [['anonymous',2,'Map'],['anonymous',1,'Files'],['registered',1,'Map']]) {
-    const {desktop,calls}=fixture(kind);
-    desktop.windows.push({app:'weather-maps',workspace,guestWeatherIntro:true});
-    desktop.launchEntry({name:entry});
-    assert.deepEqual(calls,['launch '+(entry==='Map'?'weather-maps':'files')]);
+test('Weather, Weather Maps and Files open only by request across workspaces', () => {
+  for(const kind of ['anonymous','registered']){
+    const {desktop,calls,start}=fixture(kind,true);
+    desktop.windows.push({app:'weather-maps',workspace:2});
+    start();
+    assert.deepEqual(calls,[]);
+    for (const name of ['Map','Weather','Files','Map'])desktop.launchEntry({name});
+    assert.deepEqual(calls,['weather-maps','weather','files','weather-maps']);
+    assert.equal(desktop.windows[0].workspace,2);
   }
 });
