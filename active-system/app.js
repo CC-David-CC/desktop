@@ -616,6 +616,7 @@ function visibleMenuEntries(entries, signedIn) {
 }
 function applicationName(app,fallback=app){return applicationDisplayNames[app]?.[1]||fallback;}
 function displayedWindowTitle(w){
+  if(w.app==='files' && w.filesFolder)return w.filesFolder+' — '+applicationName('files','Files');
   if(w.catalogTitle)return w.catalogTitle+' — '+applicationName(w.app,accountDocumentNames[w.app]);
   const entry=applicationDisplayNames[w.app];if(!entry)return w.title;
   const [menu,label,...aliases]=entry,oldNames=[menu,label,...aliases];
@@ -956,6 +957,17 @@ class Desktop {
     const title=app==='calculator'?'Calculator':app==='microduck'?'Microduck':app==='falling-blocks'?'Falling Blocks':app==='owl-companion'?'Owl Companion':app==='physics-playground'?'Physics Playground':app==='snake-garden'?'Snake Garden':app==='clockwork-room'?'Clockwork Room':app==='chess-study'?'Chess Study':app==='solitaire'?'Solitaire':app==='sky-courier'?'Sky Courier':app==='marble-works'?'Marble Works':app==='stack-balance'?'Stack & Balance':app==='crystal-defense'?'Crystal Defense':app==='drone-circuit'?'Drone Circuit':app==='reactive-control-desk'?'Reactive Control Desk':app==='story-cards'?'Story Cards':app==='expression-puppet'?'Expression Puppet':app==='rhythm-garden'?'Rhythm Garden':app==='lantern-leap'?'Lantern Leap':app==='garden-defense'?'Garden Defense':app==='pocket-rally'?'Pocket Rally':app==='sling-targets'?'Sling Targets':app==='gravity-pinball'?'Gravity Pinball':app==='kinetic-relay'?'Kinetic Relay':app==='tabletop-bot-arena'?'Tabletop Bot Arena':app==='pocket-golf'?'Pocket Golf':app==='target-garden'?'Target Garden':app==='orbital-courier'?'Orbital Courier':app==='clockwork-quest'?'Clockwork Quest':app==='memory-garden'?'Memory Garden':app==='text'?'Text Editor':app==='document-editor'?'Document Editor':app==='pdf-viewer'?'PDF Viewer':app==='spreadsheet'?'Spreadsheet':app==='data-explorer'?'Data Explorer':app==='audio-editor'?'Audio Editor':app==='gcode-preview'?'G-code Preview':app==='mesh-tool'?'Mesh:Tool':app==='excalidraw'?'Excalidraw':app==='svg-editor'?'SVG-edit':app==='replicad'?'Replicad':app==='digital-logic'?'Digital Logic':app==='jsketcher'?'jSketcher':app==='analog-workbench'?'Analog Workbench':app==='circuitjs'?'Circuit Simulator':app==='electronics-design'?'Electronics Design':app==='arduino-simulator'?'Arduino Simulator':app==='pico-simulator'?'Pico Simulator':app==='stitch-converter'?'Stitch Converter':app==='embroidery-studio'?'Embroidery Studio':app==='diagrams-net'?'diagrams.net':app==='notebook'?'Python Notebook':'Image Editor';
     const w=this.launch(app,context.path.split('/').pop()+' — '+title);
     w.launchContext=launchContext;w.ownerSub=context.owner;this.render();return w;
+  }
+  updateFilesDirectory(w,directory){
+    if(!this.windows.includes(w)||w.app!=='files'||!accountWindow(w)||typeof directory!=='string')return;
+    // Keep the current folder out of saved layouts. Only use plain text for labels.
+    const folder=directory.split('/').pop().replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g,'�');
+    if(folder)w.filesFolder=folder;else delete w.filesFolder;
+    const win=this.root.querySelector('[data-window="'+w.id+'"]');
+    if(!win)return;
+    const title=displayedWindowTitle(w);
+    win.querySelector('.caption-text').textContent=title;
+    win.setAttribute('aria-label',title);
   }
   updateAccountFileBinding(w,resource){
     if(!this.windows.includes(w)||!Object.hasOwn(accountDocumentNames,w.app)||!workspaceOwner()||resource.owner!==workspaceOwner())throw Error('Current document window/account required.');

@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import test from 'node:test';
+import vm from 'node:vm';
+
+const source = readFileSync(new URL('../active-system/app.js', import.meta.url),'utf8');
+const method = source.indexOf('class Desktop {');
+const start = source.indexOf('function displayedWindowTitle(');
+const runtime = {
+  applicationDisplayNames:{},applicationName:()=> 'Files',
+  accountWindow:w=>w.owner==='account'
+};
+const Desktop = vm.runInNewContext(source.slice(start,source.indexOf('function initialWindows',start))
+  +'('+source.slice(method,source.indexOf('\n}\n',method)+2)+')',runtime);
+
+function fixture(){
+  const caption={},win={querySelector:()=>caption,setAttribute(key,value){this[key]=value;}};
+  const w={id:2,app:'files',owner:'account',title:'Home — Files'};
+  const view=Object.assign(Object.create(Desktop.prototype),{windows:[w],root:{querySelector:()=>win}});
+  return {view,w,win,caption};
+}
+test('Files captions, app bar labels and accessible names use only the open folder',()=>{
+  const {view,w,win,caption}=fixture();
+  for(const [path,label] of [['Work/December','December'],['Work/Images','Images'],['','Home']]){
+    view.updateFilesDirectory(w,path);
+    assert.equal(caption.textContent,label+' — Files');
+    assert.equal(win['aria-label'],caption.textContent);
+    assert.equal(runtime.displayedWindowTitle(w),caption.textContent);
+    assert.equal(w.title,'Home — Files');
+  }
+});
+test('Closed, replaced and out-of-scope windows cannot overwrite the title',()=>{
+  const {view,w,caption}=fixture();
+  view.updateFilesDirectory({...w},'Replaced');
+  w.owner='different';
+  view.updateFilesDirectory(w,'Private');
+  w.owner='account';w.app='text';
+  view.updateFilesDirectory(w,'Text');
+  w.app='files';view.windows=[];
+  view.updateFilesDirectory(w,'Closed');
+  assert.equal(caption.textContent,undefined);
+});
+test('Files labels are plain text and do not carry direction overrides',()=>{
+  const {view,w,caption}=fixture();
+  view.updateFilesDirectory(w,'Documents/<a>\u202eWork');
+  assert.equal(caption.textContent,'<a>�Work — Files');
+});
