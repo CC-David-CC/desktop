@@ -83,3 +83,11 @@ The Files title follows the active folder. Text Editor and Calculator request ty
 On a phone, open a file from Files. Close the editor to return to the same folder. From Document Editor you can also preview a PDF, close it to resume editing and then return to Files. A closed, minimized, inaccessible or off-workspace window stays hidden. Closing a background window leaves the current one active.
 
 The PDF Viewer, Spreadsheet, Image Editor, Document Editor and Data Explorer title bars follow the file when an open or save finishes. The accessible window name changes at the same time without rebuilding the window controls. The tests in `tests/phone-return.test.mjs` and `tests/files-title.test.mjs` cover the return path and delayed updates.
+
+## Protect temporary work
+
+Files saved as a guest live in this tab. Before choosing End session, download anything you need or sign in. When the tab contains saved files, the confirmation shows the count. Choose **Keep working** or press Escape to return, **Open Files** to recover a copy, or **Discard and end** to leave. A browser may also warn before reloading. Browsers cannot guarantee a prompt if a device closes a tab or stops the process.
+
+Signing in with a guest file that would replace an existing name opens **Review duplicate names**. Check the proposed destinations before choosing **Keep both**. Cancel leaves the guest workspace open. Copies preserve extensions and avoid reserved names. A renamed copy does not update links inside other documents. If a connection fails during transfer, some files may already be in the account. Keep the tab open and sign in to that same account to resume.
+
+In local Chromium trials on December 13, 2026, the Intel UHD 620 and SwiftShader both passed cancel, recovery, duplicate review, and fresh sign-in checks. We compared downloaded bytes for both versions. Tests used 390 and 1366 CSS pixels on both renderers plus 820 on software. Touch was emulated. Native mobile browser shutdown and screen readers still need testing.

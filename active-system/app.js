@@ -1117,9 +1117,9 @@ class Desktop {
     this.closePopups();
     const popup=make('div','status-popup account-popup popup'),form=make('form','account-form');
     popup.dataset.statusType='account';popup.setAttribute('aria-label',mode==='register'?'Register account':'Sign in');
-    popup.append(make('h3','',mode==='register'?'Register':'Sign in'),make('p','',mode==='register'?'Register to keep your temporary files in your new account.':guestPromotion&&enabledApp('terminal-arm64')?'Sign in to the same account to finish transferring your temporary files.'
-      :enabledApp('terminal-arm64')?'Signing in moves files from this temporary workspace to your account. Files with the same name and different contents need to be renamed first.'
-      :guestPromotion?'Sign in to the account you just created to finish transferring your temporary files. Signing in to another account discards them.':'Signing in opens your existing account and discards your temporary guest files.'));
+    popup.append(make('h3','',mode==='register'?'Register':'Sign in'),make('p','',mode==='register'?'Register to keep your temporary files in your new account.':guestPromotion?'Sign in to the same account to finish transferring your temporary files.'
+      :enabledApp('terminal-arm64')?'Signing in moves files from this temporary workspace to your account. You can review duplicate names before anything is copied.'
+      :'Signing in opens your existing account and discards your temporary guest files.'));
     const field=(name,label,type,autocomplete)=>{const wrapper=make('label','',label),input=make('input');input.name=name;input.type=type;input.required=true;input.autocomplete=autocomplete;input.setAttribute('aria-label',label);input.maxLength=type==='password'?(mode==='register'?64:256):28;input.minLength=type==='password'?1:3;if(type!=='password'){input.pattern='[a-zA-Z][a-zA-Z0-9]{2,27}';input.autocapitalize='none';input.spellcheck=false;}wrapper.append(input);form.append(wrapper);return input;};
     const username=field('username','Username','text','username'),password=field('password','Password','password',mode==='register'?'new-password':'current-password');
     const confirmation=mode==='register'?field('confirmation','Confirm password','password','new-password'):null;
@@ -1280,7 +1280,10 @@ if(viewerProfile.speech)initializeVoiceControl();
 // Mounted views report actual unsaved/pending work synchronously. Draft
 // checkpoints run while editing; an unload handler is only a warning gate.
 window.addEventListener('beforeunload',event=>{
-  if(guestPromotion && temporaryWorkspaces.has(currentSession)){event.preventDefault();event.returnValue='';return;}
+  // beforeunload is synchronous. A changed guest workspace may still hold
+  // tab-only files, even after an editor reported a successful local save.
+  const guest=temporaryWorkspaces.get(currentSession);
+  if(guest && (guestPromotion||guest.revision)){event.preventDefault();event.returnValue='';return;}
   for(const desktop of surfaces.values())for(const win of desktop.root.querySelectorAll('.window')){
     const life=win.appView?.lifecycle;if(!life)continue;
     try{const state=life.snapshot();if(!state.dirty&&!state.pending)continue;}catch{}
@@ -1598,18 +1601,21 @@ async function changeAccount(mode,username='',password='',stillWanted=()=>true){
   accountTransition=true;let approved, pausedGuest, thawGuest, transferringWorkspace;
   const resumeFileWriters=[];
   try{
-    const prior=currentSession;approved=prior?await confirmSessionEnd():{initial:[],tracker:trackSessionEdits()};
+    const prior=currentSession;
+    if(mode==='register'&&prior&&guestPromotion?.guest===prior)
+      throw Error('Choose Sign in to finish transferring your temporary files to the same account.');
+    approved=prior?await confirmSessionEnd():{initial:[],tracker:trackSessionEdits()};
     if(!approved||currentSession!==prior)return;
     if(prior?.public.kind==='anonymous' && mode==='register' && v86Instance && guestState!=='ready')
       throw Error('Wait for Terminal to finish starting before transferring guest files.');
     const next=await accountSession(mode,username,password);
     if (prior?.public.kind === 'anonymous' &&
-        (mode === 'register' || enabledApp('terminal-arm64') && temporaryWorkspaces.has(prior))) {
+        (mode === 'register' || guestPromotion?.guest===prior || enabledApp('terminal-arm64') && temporaryWorkspaces.has(prior))) {
       if (guestPromotion?.guest === prior && guestPromotion.subject !== next.public.sub) {
         await logoutAccountSession(next).catch(()=>{});
         throw Error('Sign in to the account selected for your unfinished Files transfer.');
       }
-      guestPromotion = {guest:prior, subject:next.public.sub};
+      if(guestPromotion?.guest!==prior)guestPromotion={guest:prior,subject:next.public.sub,copies:new Map()};
     }
     if(!stillWanted()||currentSession!==prior||(approved.tracker.changed()||!sameDirtyWindows(approved.initial,sessionDirtyWindows()))){await logoutAccountSession(next).catch(()=>{});if(stillWanted())feedback('Work changed while signing in. Review it and try again.');return;}
     try{await approved.tracker.quiesce();}catch(error){await logoutAccountSession(next).catch(()=>{});feedback(error.message||'Could not pause Text.');return;}
@@ -1629,12 +1635,28 @@ async function changeAccount(mode,username='',password='',stillWanted=()=>true){
         guest.transferring=true;
         for (const pause of guest.writers) resumeFileWriters.push(await pause());
         thawGuest = guest.freeze();
-        const files=new accountServices.UserFiles(sessionAccounts.get(next).createFileAuthority());
-        await promoteGuestHome(guest.files,files);
-        if(!stillWanted()||currentSession!==previous||approved.tracker.changed())throw Error('The workspace changed during the transfer.');
+        const promotion=guestPromotion,client=sessionAccounts.get(next);
+        const authority=client.createFileAuthority();
+        const files=new accountServices.UserFiles(authority);
+        const check=()=>{
+          const state=client.inspect();
+          if(!stillWanted()||currentSession!==previous||guestPromotion!==promotion||
+             temporaryWorkspaces.get(previous)!==guest||!guest.transferring||
+             approved.tracker.changed()||sessionAccounts.get(next)!==client||
+             authority.actorKind!=='human'||authority.owner!==promotion.subject||authority.sessionId!==next.public.sid||
+             state.accountId!==promotion.subject||state.sessionId!==next.public.sid||
+             state.phase!=='authenticated'||!Number.isFinite(state.expiresAt)||state.expiresAt*1000<=Date.now())
+            throw new GuestTransferIssue('The session or workspace changed during transfer.');
+          guest.files.check();files.check();
+        };
+        await promoteGuestHome(guest.files,files,{check,copies:promotion.copies,review:rows=>reviewGuestCopies(rows,check)});
+        check();
       }catch(error){
         await logoutAccountSession(next).catch(()=>{});
-        throw Error('Your guest files are still here. Sign in to the same account to retry the transfer. '+error.message);
+        const reason=error instanceof GuestTransferIssue?error.message:
+          'Transfer stopped. Some copies may already be saved.';
+        throw Error(reason+(mode==='register'?' Your account was created.':'')+
+          ' Guest files remain in this tab. Sign in to the same account to continue.');
       }
     }
     if(previous){try{await logoutAccountSession(previous);}catch(error){await logoutAccountSession(next).catch(()=>{});feedback('Could not confirm sign-out. The server may have ended your session; recover your work or try again.');return;}}
@@ -1893,16 +1915,86 @@ async function confirmSessionEnd(approvedViews=new Map()){
   if(tracker.changed()||!sameDirtyWindows(initial,sessionDirtyWindows())){tracker.dispose();feedback('Work changed while confirming. Review it and try ending the session again.');return null;}
   return {initial,tracker};
 }
+// Account changes handle guest transfers separately. Only ask for this
+// confirmation when the user chooses to end their session.
+async function countGuestFiles(workspace) {
+  let count=0;
+  const folders=[''];
+  while(folders.length) {
+    const folder=folders.pop();
+    for(const entry of (await workspace.files.list(folder)).entries) {
+      if(entry.directory)folders.push(folder?folder+'/'+entry.name:entry.name);
+      else count++;
+    }
+  }
+  return count;
+}
+function guestExitDialog(count,unfinished) {
+  const dialog=make('dialog','codi-confirm-dialog');
+  const title=make('h2','','End guest session?');
+  const amount=count===1?'1 file':count.toLocaleString()+' files';
+  const advice=unfinished?'A transfer is unfinished. Sign in to the same account to finish it.':
+    identityConfig?.accounts?.actions?.includes('register')?'Register to keep your files in a new account.':'';
+  const message=make('p','',('Ending this session will discard '+amount+' stored in this tab. '+
+    (enabledApp('files')?'Open Files to download a copy. ':'')+advice).trim());
+  title.id='guest-exit-title';
+  message.id='guest-exit-message';
+  dialog.setAttribute('aria-labelledby',title.id);
+  dialog.setAttribute('aria-describedby',message.id);
+  const actions=make('div','codi-confirm-actions');
+  return new Promise(resolve=>{
+    function finish(choice) {
+      if(dialog.open)dialog.close();
+      dialog.remove();
+      resolve(choice);
+    }
+    const keep=textButton('Keep working',()=>finish('keep'));
+    actions.append(keep);
+    if(enabledApp('files'))actions.append(textButton('Open Files',()=>finish('files')));
+    actions.append(textButton('Discard and end',()=>finish('discard'),'codi-confirm-danger'));
+    dialog.append(title,message,actions);
+    document.body.append(dialog);
+    dialog.addEventListener('cancel',event=>{event.preventDefault();finish('keep');});
+    try{dialog.showModal();keep.focus();}catch{finish('keep');}
+  });
+}
+function reviewGuestFiles() {
+  const desktop=surfaces.get('Desktop');
+  if(!desktop||!enabledApp('files'))return;
+  let view=desktop.windows.find(w=>w.app==='files'&&w.workspace===desktop.current&&accountWindow(w));
+  if(view){view.rolled=false;desktop.activateWindow(view);}
+  else view=desktop.launch('files');
+  const win=view&&desktop.root.querySelector('[data-window="'+view.id+'"]');
+  if(win){win.tabIndex=-1;win.focus({preventScroll:true});}
+}
 async function endSession(){
   if(sessionEnding||accountTransition)return;
-  sessionEnding=true;let approved;
+  sessionEnding=true;let approved,review,returnFocus;
+  const session=currentSession,trigger=document.activeElement;
   try{
-  const session=currentSession;
   for(const desktop of surfaces.values())desktop.root.inert=true;
   const approvedViews=new Map();
   for(const desktop of surfaces.values())for(const win of desktop.root.querySelectorAll('.window')){const view=win.appView;if(typeof view?.requestClose==='function'){if(await view.requestClose({scope:'session'})!==true)return;try{const state=view.lifecycle?sessionLifecycleSnapshot(view.lifecycle):null;approvedViews.set(view,state?Object.freeze({revision:state.revision,dirty:state.dirty,pending:state.pending}):null);}catch{feedback('Could not inspect an app safely. Your session is still open.');return;}}}
   approved=await confirmSessionEnd(approvedViews);
   if(!approved||currentSession!==session)return;
+  const guest=session?.public.kind==='anonymous'?temporaryWorkspaces.get(session):null;
+  const revision=guest?.revision;
+  const changedFiles=()=>session?.public.kind==='anonymous'&&
+    (currentSession!==session||temporaryWorkspaces.get(session)!==guest||guest?.revision!==revision);
+  if(revision){
+    let count;
+    try{count=await countGuestFiles(guest);}
+    catch{feedback('Could not check your guest files. Your session is still open.');return;}
+    if(changedFiles()){feedback('Guest files changed. Review them before ending the session.');return;}
+    if(count){
+      const result=await guestExitDialog(count,guestPromotion?.guest===session);
+      if(result!=='discard'){
+        review=result==='files';
+        returnFocus=!review;
+        return;
+      }
+    }
+  }
   if((approved.tracker.changed()||!sameDirtyWindows(approved.initial,sessionDirtyWindows()))){feedback('Work changed while confirming. Review it and try ending the session again.');return;}
   try{await approved.tracker.quiesce();}catch(error){feedback(error.message||'Could not pause Text.');return;}
   if(currentSession!==session||approved.tracker.changed()){feedback('Work changed while preparing to sign out.');return;}
@@ -1913,6 +2005,7 @@ async function endSession(){
   try{if(session&&sessionAccounts.has(session))await logoutAccountSession(session);}
   catch(error){for(const desktop of surfaces.values())desktop.root.inert=false;feedback('Could not confirm sign-out. The server may have ended this session; recover your work or try again.');return;}
   if((approved.tracker.changed()||!sameDirtyWindows(approved.initial,sessionDirtyWindows(session.public.sub)))){for(const desktop of surfaces.values())desktop.root.inert=false;feedback('Work changed during sign-out. The server session ended; recover your work before reloading.');return;}
+  if(changedFiles()){feedback('Guest files changed. Review them before ending the session.');return;}
   closeBrowserSourcePages();
   try{for(const desktop of surfaces.values())for(const win of desktop.root.querySelectorAll('.window'))await win.appView?.lifecycle?.commitClose?.();for(const desktop of surfaces.values())for(const win of desktop.root.querySelectorAll('.window'))disposeSessionView(win,'Session ending');}
   catch(error){for(const desktop of surfaces.values())desktop.root.inert=false;console.warn('Session cleanup failed:',error);feedback('The server signed out, but window cleanup was incomplete. Some windows may have closed; copy remaining work before reloading.');return;}
@@ -1921,7 +2014,18 @@ async function endSession(){
   clearInterval(identityTimer);
   stopGuest();
   currentSession=null;feedback('Signing out…');location.reload();
-  }finally{for(const desktop of surfaces.values())desktop.root.inert=false;approved?.tracker.dispose();sessionEnding=false;}
+  }finally{
+    for(const desktop of surfaces.values())desktop.root.inert=false;
+    approved?.tracker.dispose();
+    sessionEnding=false;
+    if(session===currentSession){
+      if(review)reviewGuestFiles();
+      if(returnFocus){
+        const previous=trigger?.isConnected&&trigger!==document.body?trigger:surfaces.get('Desktop')?.root.querySelector('.panel .account');
+        previous?.focus({preventScroll:true});
+      }
+    }
+  }
 }
 let bootRecovery=null,bootRetry=0;
 async function initializeWithRecovery(){

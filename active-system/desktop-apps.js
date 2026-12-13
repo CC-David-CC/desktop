@@ -10,12 +10,18 @@ function publicCommandRegistry(){
  }).catch(error=>{publicCommandRegistryPromise=null;throw error;});
 }
 // Promises settle false on cancellation or app disposal, so stale actions cannot continue.
-function confirmDesktop(message,{title='Confirm',confirmLabel='Continue',cancelLabel='Cancel',danger=false,signal,requireTrustedClick=false}={}){
+function confirmDesktop(message,{title='Confirm',confirmLabel='Continue',cancelLabel='Cancel',danger=false,signal,requireTrustedClick=false,items=[]}={}){
  if(signal?.aborted)return Promise.resolve(false);
  const dialog=document.createElement('dialog');dialog.className='codi-confirm-dialog';
  const heading=make('h2','',title),body=make('p','',message),actions=make('div','codi-confirm-actions');
  const titleId='codi-confirm-'+crypto.randomUUID();heading.id=titleId;dialog.setAttribute('aria-labelledby',titleId);
- return new Promise(resolve=>{let done=false;const finish=value=>{if(done)return;done=true;signal?.removeEventListener('abort',abort);if(dialog.open)dialog.close();dialog.remove();resolve(value);};const abort=()=>finish(false);actions.append(textButton(cancelLabel,()=>finish(false)),textButton(confirmLabel,event=>{if(!requireTrustedClick||event.isTrusted)finish(true);},danger?'codi-confirm-danger':''));dialog.append(heading,body,actions);document.body.append(dialog);dialog.addEventListener('cancel',event=>{event.preventDefault();finish(false);});signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted){finish(false);return;}try{dialog.showModal();actions.firstElementChild.focus();}catch(error){finish(false);}});
+ return new Promise(resolve=>{let done=false;const finish=value=>{if(done)return;done=true;signal?.removeEventListener('abort',abort);if(dialog.open)dialog.close();dialog.remove();resolve(value);};const abort=()=>finish(false);actions.append(textButton(cancelLabel,()=>finish(false)),textButton(confirmLabel,event=>{if(!requireTrustedClick||event.isTrusted)finish(true);},danger?'codi-confirm-danger':''));dialog.append(heading,body);
+ if(items.length){
+   const list=make('ol');list.style.overflowWrap='anywhere';list.style.whiteSpace='pre-wrap';
+   for(const text of items)list.append(make('li','',text));
+   dialog.append(list);
+ }
+ dialog.append(actions);document.body.append(dialog);dialog.addEventListener('cancel',event=>{event.preventDefault();finish(false);});signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted){finish(false);return;}try{dialog.showModal();actions.firstElementChild.focus();}catch(error){finish(false);}});
 }
 function promptDesktop(label,{title='Enter a name',value='',confirmLabel='OK',cancelLabel='Cancel',signal}={}){
  if(signal?.aborted)return Promise.resolve(null);
@@ -102,28 +108,150 @@ const guestFiles = {
     this.changed();
   }
 };
-// The guest CPU is paused while reading this tree. The registered subject owns
-// the destination. On retry, an identical server revision is already confirmed.
-async function promoteGuestHome(guest, files) {
-  const directories = [''];
-  while (directories.length) {
-    const parent = directories.pop();
-    const existing = new Map((await files.list(parent)).entries.map(entry => [entry.name,entry]));
-    for (const entry of (await guest.list(parent)).entries) {
-      const path = parent ? parent + '/' + entry.name : entry.name;
-      const dest = existing.get(entry.name);
-      if (entry.directory) {
-        if (dest && !dest.directory) throw Error('A file already exists at ' + path);
-        if (!dest) await files.mkdir(path);
-        directories.push(path);
-      } else {
-        if (dest?.directory) throw Error('A folder already exists at ' + path);
-        const {data,sha256} = await guest.read(path);
-        if (!dest) await files.write(path, data, null);
-        if ((await files.version(path)).sha256 !== sha256) throw Error('Account contents differ at ' + path);
+// A paused guest stays authoritative until every destination has been checked.
+// Retain only attempted guest paths and receipts for this guest/account pair.
+class GuestTransferIssue extends Error {}
+function guestCopyName(parent,entry,reserved) {
+  const encoder=new TextEncoder(),size=s=>encoder.encode(s).length;
+  const budget=Math.min(255,2048-size('/'+(parent?parent+'/':'')));
+  // Keep compound project suffixes such as .codi-data.json and .game.json.
+  const dot=entry.directory?-1:entry.name.indexOf('.');
+  const stem=dot<0?entry.name:entry.name.slice(0,dot);
+  const extension=dot<0?'':entry.name.slice(dot);
+  for(let i=1;i<=reserved.size+1;i++){
+    const tail=(i===1?' (guest)':' (guest '+i+')')+extension;
+    const available=budget-size(tail);
+    let prefix='',bytes=0;
+    for(const character of stem){
+      bytes+=size(character);if(bytes>available)break;
+      prefix+=character;
+    }
+    if(!prefix)break;
+    const name=prefix+tail;
+    if(!reserved.has(name))return name;
+  }
+  throw new GuestTransferIssue('Shorten a guest name or move the item closer to My files before retrying.');
+}
+async function promoteGuestHome(guest, files, {check, copies, review}) {
+  const changed=()=>new GuestTransferIssue('The files changed during transfer. Review them and try again.');
+  const child=(parent,name)=>parent?parent+'/'+name:name;
+  const same=(a,b)=>a.bytes===b.bytes && a.sha256===b.sha256;
+  function verified(source,path,stored,version){
+    const prior=copies.get(source);
+    return same(stored,version) || (prior?.target===path && prior.generated &&
+      same(prior.version,version) && same(stored,prior.generated));
+  }
+  const checked=async operation=>{
+    check();
+    const value=await operation();
+    check();
+    return value;
+  };
+  async function plan(){
+    const steps=[],renames=[];
+    const queue=[{source:'',target:'',create:false}];
+    while(queue.length){
+      const folder=queue.pop();
+      const {entries}=await checked(()=>guest.list(folder.source));
+      if(!entries.length)continue;
+      const existing=folder.create?[]:(await checked(()=>files.list(folder.target))).entries;
+      const account=new Map(existing.map(item=>[item.name,item]));
+      const guestNames=new Set(entries.map(item=>item.name));
+      const reserved=new Set([...guestNames,...account.keys()]);
+      for(const entry of entries){
+        const {name,directory}=entry;
+        const source=child(folder.source,name);
+        const version=directory?null:await checked(()=>guest.version(source));
+        const prior=copies.get(source);
+        let target=child(folder.target,name);
+        const found=account.get(name);
+        let accepted=null,create=!found;
+        if(found && !found.directory && !directory){
+          accepted=await checked(()=>files.version(target));
+        }
+        const conflict=found&&(found.directory!==directory||(!directory&&!verified(source,target,accepted,version)));
+        if(conflict){
+          // A committed upload may have lost its acknowledgement. Reuse only
+          // this guest's approved destination, never a similar-looking name.
+          const priorName=prior?.target.split('/').pop();
+          const candidate=prior && child(folder.target,priorName)===prior.target &&
+            !guestNames.has(priorName) && account.get(priorName);
+          let resume=false;
+          if(candidate && directory===candidate.directory && directory===prior.directory){
+            if(directory)resume=prior.created;
+            else if(same(prior.version,version)){
+              accepted=await checked(()=>files.version(prior.target));
+              resume=verified(source,prior.target,accepted,version);
+            }
+          }
+          if(resume)target=prior.target;
+          else{
+            const proposed=guestCopyName(folder.target,entry,reserved);
+            reserved.add(proposed);
+            target=child(folder.target,proposed);
+            renames.push({source,target});
+            create=true;
+          }
+        }
+        if(new TextEncoder().encode('/'+target).length>2048)
+          throw new GuestTransferIssue('A guest folder path is too long. Shorten it in Files before retrying.');
+        const step={source,target,directory,create,version,accepted};
+        steps.push(step);
+        if(directory)queue.push(step);
       }
     }
+    return {steps,renames};
   }
+  const before=await plan();
+  if(before.renames.length){
+    if(!await checked(()=>review(before.renames)))throw new GuestTransferIssue('Transfer cancelled.');
+    // No destination write before review. Re-check the complete plan after a
+    // possibly long prompt, including proposals now occupied by another tab.
+    if(JSON.stringify(await plan())!==JSON.stringify(before))throw changed();
+  }
+  for(const step of before.steps){
+    if(!step.create)continue;
+    const {source,target,directory,version}=step;
+    if(directory){
+      await checked(()=>files.mkdir(target));
+      if(source!==target)copies.set(source,{target,directory,created:true});
+      continue;
+    }
+    const file=await checked(()=>guest.read(source));
+    if(!same(file,version))throw changed();
+    const pending={target,directory,version};
+    check();
+    copies.set(source,pending);
+    // null is create-only, even if a new item raced the last listing.
+    const receipt=await files.write(target,file.data,null);
+    if(receipt.representation==='generated'){
+      if(receipt.uploadSHA256!==version.sha256||receipt.uploadBytes!==version.bytes)throw changed();
+      pending.generated={bytes:receipt.bytes,sha256:receipt.sha256};
+    }else if(!same(receipt,version))throw changed();
+    check();
+  }
+  for(const {source,target,directory,version} of before.steps){
+    if(directory)continue;
+    const saved=await checked(()=>files.version(target));
+    if(!verified(source,target,saved,version))throw changed();
+  }
+  check();
+}
+async function reviewGuestCopies(renames,check){
+  // Only guest paths and proposed names belong in the dialog. Do not list
+  // other account items, their sizes, contents or revisions.
+  const quoted=value=>JSON.stringify(value).replace(/[\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g,
+    c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
+  const controller=new AbortController();
+  const timer=setInterval(()=>{try{check();}catch{controller.abort();}},500);
+  try{
+    check();
+    return await confirmDesktop('Your account already uses these names. Choose Keep both to save the guest copies under the new names shown. Existing files stay unchanged. Projects still use their original paths. Cancel if you need to update links first.',{
+      title:'Review duplicate names',confirmLabel:'Keep both',cancelLabel:'Cancel',
+      items:renames.map(({source,target})=>quoted(source)+' → '+quoted(target)),
+      requireTrustedClick:true,signal:controller.signal
+    });
+  }finally{clearInterval(timer);}
 }
 const temporaryWorkspaces = new WeakMap();
 function workspaceOwner() {
@@ -138,6 +266,10 @@ async function workspaceFileContext() {
   let workspace = temporaryWorkspaces.get(session);
   if (!workspace) {
     workspace = {...createTemporaryFiles(valid), writers:new Set(), transferring:false};
+    // Both Files and editors change the same in-memory tree. Track actual
+    // mutations even when all the app windows have since been closed.
+    workspace.revision=0;
+    workspace.mirror.subscribe(()=>{workspace.revision++;});
     temporaryWorkspaces.set(session,workspace);
   }
   return {owner:session.public.sub, files:workspace.files, valid,
