@@ -90,3 +90,12 @@
 .metriccraft-workspace dialog select {
   max-width: min(420px, 70vw);
 }
+
+/* Leave the Desktop corner grip reachable beside Help and the expanded panel. */
+.desktop:not(.single-app-phone) .metriccraft-workspace footer {
+  padding-right: 28px;
+}
+
+.compact-desktop:not(.single-app-phone) .metriccraft-workspace footer {
+  padding-right: 48px;
+}

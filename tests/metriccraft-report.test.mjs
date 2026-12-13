@@ -301,3 +301,16 @@ test('changed session during save cannot confirm a binding, title or revision', 
   assert.equal(f.editor.dirty(),true);
   assert.doesNotMatch(f.status.textContent,/^Saved/);
 });
+
+test('Help clears the Desktop resize target on mouse and touch windows', async () => {
+  const {readFile} = await import('node:fs/promises');
+  const css = await readFile(new URL('../active-system/webos-app-bridges/metriccraft/workspace.css', import.meta.url), 'utf8');
+  // The handle sits above the bottom right corner. A single-app phone has no grip.
+  for (const [scope, grip] of [['.desktop', 24], ['.compact-desktop', 44]]) {
+    const selector = scope + ':not(.single-app-phone) .metriccraft-workspace footer';
+    const rules = css.split('}').map(part => part.trim()).filter(part => part.includes(selector + ' {'));
+    assert.equal(rules.length, 1);
+    const inset = Number(/padding-right:\s*([0-9]+)px/.exec(rules[0])?.[1]);
+    assert(inset >= grip + 4, 'Help needs clearance beyond the resize handle');
+  }
+});
