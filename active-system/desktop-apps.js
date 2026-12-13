@@ -132,7 +132,21 @@ function guestCopyName(parent,entry,reserved) {
   }
   throw new GuestTransferIssue('Shorten a guest name or move the item closer to My files before retrying.');
 }
-async function promoteGuestHome(guest, files, {check, copies, review}) {
+function guestTransferProgress({phase,total,uploads,confirmed,verified}) {
+  if(phase==='verify')return 'Verifying guest files… '+verified+' of '+total+' checked.';
+  if(phase==='copy')return 'Copying guest files… '+confirmed+' of '+uploads+' new file'+(uploads===1?'':'s')+' confirmed.';
+  if(phase==='folders')return 'Preparing guest folders…';
+  return 'Checking guest files and earlier copies…';
+}
+function guestTransferRecovery(state) {
+  if(state?.phase==='folders'&&!state.started)return ' Some folders may already be saved.';
+  if(!state?.total)return '';
+  if(state.phase==='verify')return ' Verified '+state.verified+' of '+state.total+' guest file'+(state.total===1?'':'s')+' before stopping.';
+  if(!state.started)return '';
+  return ' Confirmed '+state.confirmed+' of '+state.uploads+' new file upload'+(state.uploads===1?'':'s')+'.'+
+    (state.started>state.confirmed?' One more may have reached your account.':'');
+}
+async function promoteGuestHome(guest, files, {check, copies, review, progress=()=>{}}) {
   const changed=()=>new GuestTransferIssue('The files changed during transfer. Review them and try again.');
   const child=(parent,name)=>parent?parent+'/'+name:name;
   const same=(a,b)=>a.bytes===b.bytes && a.sha256===b.sha256;
@@ -147,8 +161,10 @@ async function promoteGuestHome(guest, files, {check, copies, review}) {
     check();
     return value;
   };
+  const state={total:0,uploads:0,started:0,confirmed:0,verified:0};
+  const report=phase=>progress({...state,phase});
   async function plan(){
-    const steps=[],renames=[];
+    const steps=[],renames=[],uncertain=[];
     const queue=[{source:'',target:'',create:false}];
     while(queue.length){
       const folder=queue.pop();
@@ -170,9 +186,9 @@ async function promoteGuestHome(guest, files, {check, copies, review}) {
           accepted=await checked(()=>files.version(target));
         }
         const conflict=found&&(found.directory!==directory||(!directory&&!verified(source,target,accepted,version)));
-        if(conflict){
-          // A committed upload may have lost its acknowledgement. Reuse only
-          // this guest's approved destination, never a similar-looking name.
+        // A lost reply can outlive the original name collision. Recheck just
+        // this guest's approved sibling, even if the original is now absent.
+        if(conflict || (prior && prior.target!==target && (!found || directory))){
           const priorName=prior?.target.split('/').pop();
           const candidate=prior && child(folder.target,priorName)===prior.target &&
             !guestNames.has(priorName) && account.get(priorName);
@@ -184,8 +200,8 @@ async function promoteGuestHome(guest, files, {check, copies, review}) {
               resume=verified(source,prior.target,accepted,version);
             }
           }
-          if(resume)target=prior.target;
-          else{
+          if(resume){target=prior.target;create=false;}
+          else if(conflict){
             const proposed=guestCopyName(folder.target,entry,reserved);
             reserved.add(proposed);
             target=child(folder.target,proposed);
@@ -195,16 +211,45 @@ async function promoteGuestHome(guest, files, {check, copies, review}) {
         }
         if(new TextEncoder().encode('/'+target).length>2048)
           throw new GuestTransferIssue('A guest folder path is too long. Shorten it in Files before retrying.');
+        // A lost project receipt or a later account edit can leave a different digest.
+        // Ask before uploading the same guest version again beside that copy.
+        if(create && !directory && prior?.version && same(prior.version,version)){
+          const previousName=prior.target.split('/').pop();
+          if(child(folder.target,previousName)===prior.target && account.get(previousName)?.directory===false)
+            uncertain.push({source,target:prior.target,destination:target});
+        }
         const step={source,target,directory,create,version,accepted};
         steps.push(step);
         if(directory)queue.push(step);
       }
     }
-    return {steps,renames};
+    return {steps,renames,uncertain};
   }
+  report('check');
   const before=await plan();
-  if(before.renames.length){
-    if(!await checked(()=>review(before.renames)))throw new GuestTransferIssue('Transfer cancelled.');
+  for(const step of before.steps)if(!step.directory){
+    state.total++;
+    if(step.create)state.uploads++;
+  }
+  if(before.renames.length||before.uncertain.length){
+    // A renamed CSV does not rewrite the paths inside Data Explorer projects.
+    // Only describe exact guest-to-guest links. Ignore unknown project formats.
+    const moved=new Map(),links=[];
+    for(const step of before.steps){
+      if(!step.directory && step.source!==step.target && /\.(csv|tsv)$/i.test(step.source))
+        moved.set('/'+step.source,step.target);
+    }
+    if(moved.size)for(const step of before.steps){
+      if(step.directory || !/\.codi-data\.json$/i.test(step.source) || step.version.bytes>2*1024*1024)continue;
+      const file=await checked(()=>guest.read(step.source));
+      if(!same(file,step.version))throw changed();
+      let project;
+      try{project=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(file.data));}catch{continue;}
+      const path=project?.source?.path;
+      if(typeof project?.version==='string' && /^codi-data-project\/[1-4]$/.test(project.version) && moved.has(path))
+        links.push({project:step.source,source:path.slice(1),target:moved.get(path)});
+    }
+    if(!await checked(()=>review(before.renames,links,before.uncertain)))throw new GuestTransferIssue('Transfer cancelled.');
     // No destination write before review. Re-check the complete plan after a
     // possibly long prompt, including proposals now occupied by another tab.
     if(JSON.stringify(await plan())!==JSON.stringify(before))throw changed();
@@ -213,13 +258,19 @@ async function promoteGuestHome(guest, files, {check, copies, review}) {
     if(!step.create)continue;
     const {source,target,directory,version}=step;
     if(directory){
-      await checked(()=>files.mkdir(target));
+      report('folders');
+      check();
+      await files.mkdir(target);
       if(source!==target)copies.set(source,{target,directory,created:true});
+      check();
       continue;
     }
     const file=await checked(()=>guest.read(source));
     if(!same(file,version))throw changed();
     const pending={target,directory,version};
+    check();
+    state.started++;
+    report('copy');
     check();
     copies.set(source,pending);
     // null is create-only, even if a new item raced the last listing.
@@ -228,16 +279,22 @@ async function promoteGuestHome(guest, files, {check, copies, review}) {
       if(receipt.uploadSHA256!==version.sha256||receipt.uploadBytes!==version.bytes)throw changed();
       pending.generated={bytes:receipt.bytes,sha256:receipt.sha256};
     }else if(!same(receipt,version))throw changed();
+    state.confirmed++;
+    check();
+    report('copy');
     check();
   }
+  if(state.total)report('verify');
   for(const {source,target,directory,version} of before.steps){
     if(directory)continue;
     const saved=await checked(()=>files.version(target));
     if(!verified(source,target,saved,version))throw changed();
+    state.verified++;
+    report('verify');
   }
   check();
 }
-async function reviewGuestCopies(renames,check){
+async function reviewGuestCopies(renames,check,links=[],uncertain=[]){
   // Only guest paths and proposed names belong in the dialog. Do not list
   // other account items, their sizes, contents or revisions.
   const quoted=value=>JSON.stringify(value).replace(/[\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g,
@@ -246,9 +303,13 @@ async function reviewGuestCopies(renames,check){
   const timer=setInterval(()=>{try{check();}catch{controller.abort();}},500);
   try{
     check();
-    return await confirmDesktop('Your account already uses these names. Choose Keep both to save the guest copies under the new names shown. Existing files stay unchanged. Projects still use their original paths. Cancel if you need to update links first.',{
-      title:'Review duplicate names',confirmLabel:'Keep both',cancelLabel:'Cancel',
-      items:renames.map(({source,target})=>quoted(source)+' → '+quoted(target)),
+    const items=renames.map(({source,target})=>quoted(source)+' → '+quoted(target));
+    for(const {source,target,destination} of uncertain)
+      items.push('Could not verify the earlier upload of '+quoted(source)+' at '+quoted(target)+'. Keep both may add another copy at '+quoted(destination)+'.');
+    for(const {project,source,target} of links)
+      items.push(quoted(project)+' still links to '+quoted(source)+'. The guest data will be at '+quoted(target)+'.');
+    return await confirmDesktop('Keep both saves guest copies under the names shown. Existing files stay unchanged. Projects still use their original paths. Cancel to update links first.',{
+      title:renames.length?'Review duplicate names':'Review earlier uploads',confirmLabel:'Keep both',cancelLabel:'Cancel',items,
       requireTrustedClick:true,signal:controller.signal
     });
   }finally{clearInterval(timer);}

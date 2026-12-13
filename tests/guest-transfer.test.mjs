@@ -8,7 +8,7 @@ const read=name=>readFileSync(new URL('../active-system/'+name,import.meta.url),
 const host=read('desktop-apps.js'),desktop=read('app.js');
 const promotion=host.slice(host.indexOf('class GuestTransferIssue'),host.indexOf('const temporaryWorkspaces'));
 const transition=desktop.slice(desktop.indexOf('let guestPromotion ='),desktop.indexOf('async function maintainIdentity'));
-const runtime={TextEncoder,setInterval,clearInterval,AbortController};
+const runtime={TextEncoder,TextDecoder,setInterval,clearInterval,AbortController};
 const promote=vm.runInNewContext(promotion+'\npromoteGuestHome',{...runtime});
 const version=value=>({bytes:Buffer.byteLength(value),sha256:createHash('sha256').update(value).digest('hex')});
 const pathParent=p=>p.substring(0,p.lastIndexOf('/'));
@@ -342,4 +342,265 @@ test('the duplicate dialog uses text only, starts on Cancel and requires a trust
   approve.click({isTrusted:true});
   assert.ok(await pending);
   assert.ok(dialog.removed);
+});
+
+test('a lost reply still reuses the approved file when the original name is now free',async()=>{
+  const guest=tree({'Notes.txt':'guest','Next.txt':'next'});
+  const account=tree({'Notes.txt':'original','Notes (guest).txt':'unrelated'});
+  const opts=options(()=>true);
+  const write=account.write;
+  account.write=async(...args)=>{await write(...args);throw Error('Lost acknowledgement');};
+  await assert.rejects(promote(guest,account,opts),/Lost acknowledgement/);
+  account.data.delete('Notes.txt');
+  account.write=write;
+  opts.review=()=>assert.fail('already approved');
+  await promote(guest,account,opts);
+  assert.deepEqual(account.writes,['Notes (guest 2).txt','Next.txt']);
+  assert.equal(account.data.get('Notes (guest 2).txt'),'guest');
+  assert.equal(account.data.has('Notes.txt'),false);
+  assert.equal(account.data.get('Notes (guest).txt'),'unrelated');
+});
+
+test('an approved folder keeps its path when the original item is removed or becomes a folder',async()=>{
+  for(const replaced of [true,false]){
+    const guest=tree({Notes:null,'Notes/First':'one','Notes/Second':'two'});
+    const account=tree({Notes:'old'}),opts=options(()=>true);
+    const write=account.write;
+    account.write=async(...args)=>{await write(...args);throw Error('No reply');};
+    await assert.rejects(promote(guest,account,opts),/No reply/);
+    account.write=write;
+    if(replaced)account.data.set('Notes',null);else account.data.delete('Notes');
+    opts.review=()=>assert.fail('already approved');
+    await promote(guest,account,opts);
+    assert.deepEqual(account.writes,['Notes (guest)','Notes (guest)/First','Notes (guest)/Second']);
+    assert.ok(!account.data.has('Notes/First'));
+  }
+});
+
+test('a transformed project is recovered after verification failure using only its bound receipt',async()=>{
+  const guest=tree({'Plan.project':'uploaded'});
+  const account=tree({'Plan.project':'original'}),opts=options(()=>true);
+  const read=account.version;
+  account.version=async path=>{if(path!=='Plan.project')throw Error('Retry verification');return read(path);};
+  const write=account.write;
+  account.write=async(path,data,expected)=>{
+    const saved=await write(path,Buffer.from('server representation'),expected);
+    return {...saved,representation:'generated',uploadSHA256:version(data).sha256,uploadBytes:data.length};
+  };
+  await assert.rejects(promote(guest,account,opts),/Retry verification/);
+  account.data.delete('Plan.project');
+  account.version=read;
+  opts.review=()=>assert.fail('verified against receipt');
+  await promote(guest,account,opts);
+  assert.deepEqual(account.writes,['Plan (guest).project']);
+  assert.equal(account.data.get('Plan (guest).project'),'server representation');
+});
+
+test('an unconfirmed generated project is never assumed to match or silently copied again',async()=>{
+  const account=tree({'Plan.project':'original'}),guest=tree({'Plan.project':'upload'});
+  const opts=options(()=>true),write=account.write;
+  account.write=async(path,data,expected)=>{
+    await write(path,Buffer.from('generated'),expected);
+    throw Error('Lost receipt');
+  };
+  await assert.rejects(promote(guest,account,opts),/Lost receipt/);
+  account.data.delete('Plan.project');
+  account.write=write;
+  opts.review=(rows,links,uncertain)=>{
+    assert.equal(rows.length,0);
+    assert.equal(links.length,0);
+    assert.deepEqual(JSON.parse(JSON.stringify(uncertain)),[{source:'Plan.project',target:'Plan (guest).project',destination:'Plan.project'}]);
+    return false;
+  };
+  await assert.rejects(promote(guest,account,opts),/cancelled/);
+  assert.deepEqual(account.writes,['Plan (guest).project']);
+  assert.equal(guest.data.get('Plan.project'),'upload');
+  assert.equal(account.data.get('Plan (guest).project'),'generated');
+});
+
+test('a changed previous destination never authorizes replacing someone else’s data',async()=>{
+  const opts=options(()=>true),guest=tree({Notes:'guest'}),account=tree({Notes:'account'});
+  await promote(guest,account,opts);
+  account.data.set('Notes (guest)','new version');
+  opts.review=([row])=>{assert.equal(row.target,'Notes (guest 2)');return false;};
+  await assert.rejects(promote(guest,account,opts),/cancelled/);
+  account.data.delete('Notes');
+  opts.review=(rows,links,uncertain)=>{
+    assert.equal(rows.length,0);
+    assert.equal(uncertain[0].destination,'Notes');
+    assert.equal(uncertain[0].target,'Notes (guest)');
+    return false;
+  };
+  await assert.rejects(promote(guest,account,opts),/cancelled/);
+  assert.equal(account.data.get('Notes (guest)'),'new version');
+  assert.deepEqual(account.writes,['Notes (guest)']);
+});
+
+test('a source file under a renamed folder is distinguished from a project name change',async()=>{
+  const data='date,count\nFriday,5';
+  const project=path=>JSON.stringify({version:'codi-data-project/4',source:{path,header:'present',sha256:version(data).sha256},sql:'SELECT * FROM data',viewer:{}});
+  const guest=tree({Data:null,'Data/Rows.csv':data,'Report.codi-data.json':project('/Data/Rows.csv'),
+    'Unrelated.codi-data.json':project('/private/account.csv'),'Broken.codi-data.json':'invalid'});
+  const account=tree({Data:'collision','Report.codi-data.json':'preserve'});
+  let approve=false;
+  const opts=options((rows,links)=>{
+    assert.deepEqual(account.writes,[]);
+    assert.equal(rows.length,2);
+    assert.deepEqual(JSON.parse(JSON.stringify(links)),[
+      {project:'Report.codi-data.json',source:'Data/Rows.csv',target:'Data (guest)/Rows.csv'}]);
+    return approve;
+  });
+  await assert.rejects(promote(guest,account,opts),/cancelled/);
+  approve=true;
+  await promote(guest,account,opts);
+  assert.equal(account.data.get('Report.codi-data.json'),'preserve');
+  assert.equal(account.data.get('Report (guest).codi-data.json'),project('/Data/Rows.csv'));
+  assert.equal(account.data.get('Data (guest)/Rows.csv'),data);
+});
+
+test('only conflicts involving renamed data need a bounded project read before review',async()=>{
+  const guest=tree({'notes.txt':'new','Plan.codi-data.json':'project'});
+  const account=tree({'notes.txt':'old'});
+  guest.read=()=>assert.fail('should not read unrelated guest bytes before review');
+  await assert.rejects(promote(guest,account,options(()=>false)),/cancelled/);
+  assert.equal(account.writes.length,0);
+});
+
+test('the review quotes project links and uncertain paths and preserves trusted confirmation',async()=>{
+  let message,details;
+  const review=vm.runInNewContext(promotion+'\nreviewGuestCopies',{...runtime,
+    confirmDesktop:async(m,d)=>{message=m;details=d;return false;}
+  });
+  await review([],()=>{},[{project:'Plan\u202e.json',source:'S.csv',target:'S (guest).csv'}],
+    [{source:'A.project',target:'A (guest).project',destination:'A.project'}]);
+  assert.ok(details.requireTrustedClick);
+  assert.match(details.items[0],/could not verify.*another copy at "A.project"/i);
+  assert.match(details.items[1],/Plan\\u202e.*still links to "S.csv".*S \(guest\).csv/);
+  assert.match(message,/original paths/);
+});
+
+test('partial registration reports receipts, protects secrets and checks matching copies on retry',async()=>{
+  const app=signInFixture(),progress=[],results=[];
+  app.workspace.files.data.set('Second','second');
+  app.workspace.files.data.set('Third','third');
+  app.approve=()=>true;
+  app.feedback=message=>results.push(message);
+  const write=app.account.write;
+  app.account.write=async(...args)=>{
+    const receipt=await write(...args);
+    if(args[0]==='Second')throw Error('private account contents');
+    return receipt;
+  };
+  await assert.rejects(app.change('register','','',()=>true,m=>progress.push(m)),error=>{
+    assert.match(error.message,/account was created.*Confirmed 1 of 3.*One more.*Guest files remain/);
+    assert.doesNotMatch(error.message,/private|other-account-file|Second/);
+    return true;
+  });
+  assert.ok(progress.some(m=>m.includes('1 of 3 new files confirmed')));
+  assert.equal(app.workspace.transferring,false);
+  assert.equal(app.currentSession.public.kind,'anonymous');
+  assert.equal(app.workspace.files.data.get('Third'),'third');
+  assert.equal(app.root.inert,false);
+  app.account.data.delete('File');
+  app.account.write=write;
+  app.state.sessionId='second-session';
+  app.approve=()=>assert.fail('already approved');
+  await app.change('signin','','',()=>true,m=>progress.push(m));
+  assert.ok(progress.some(m=>m.includes('3 of 3 checked')));
+  assert.match(results.at(-1),/Verified 3 guest files/);
+  assert.deepEqual(app.account.writes,['File (guest)','Second','Third']);
+  assert.equal(app.currentSession.public.kind,'registered');
+});
+
+test('failure to verify the last file reports only completed checks and retries without a write',async()=>{
+  const app=signInFixture(),read=app.account.version;
+  app.workspace.files.data.set('Second','second');
+  app.approve=()=>true;
+  app.account.version=path=>{if(path==='Second')throw Error('secret');return read(path);};
+  await assert.rejects(app.change('signin'),error=>{
+    assert.match(error.message,/Verified 1 of 2 guest files.*same account/);
+    assert.doesNotMatch(error.message,/secret|One more/);
+    return true;
+  });
+  const previous=[...app.account.writes];
+  app.account.version=read;
+  await app.change('signin');
+  assert.deepEqual(app.account.writes,previous);
+});
+
+test('the authority check still blocks a write after a progress update',async()=>{
+  const guest=tree({File:'abc'}),account=tree();
+  const opts=options();
+  let valid=true;
+  opts.check=()=>{if(!valid)throw Error('session changed');};
+  opts.progress=state=>{if(state.phase==='copy')valid=false;};
+  await assert.rejects(promote(guest,account,opts),/session changed/);
+  assert.deepEqual(account.writes,[]);
+  assert.equal(opts.copies.size,0);
+});
+
+test('a folder acknowledgement survives a session change before any children are written',async()=>{
+  const guest=tree({Data:null,'Data/One':'guest'}),account=tree({Data:'old'});
+  let active=true;
+  const original=account.mkdir,opts=options(()=>true);
+  account.mkdir=async p=>{await original(p);active=false;};
+  opts.check=()=>{if(!active)throw Error('Session expired');};
+  await assert.rejects(promote(guest,account,opts),/Session expired/);
+  assert.deepEqual(account.writes,['Data (guest)']);
+  active=true;
+  opts.review=()=>assert.fail('approved folder already exists');
+  await promote(guest,account,opts);
+  assert.deepEqual(account.writes,['Data (guest)','Data (guest)/One']);
+  assert.equal(account.data.get('Data'),'old');
+});
+
+test('an interrupted registration opens Sign in, retains only the username and requires a fresh submission',async()=>{
+  for(const failure of ['write','layout']){
+    const app=signInFixture(),nodes=[],calls=[],authenticate=app.accountSession;
+    app.accountSession=async mode=>{calls.push(mode);return authenticate();};
+    app.approve=()=>true;
+    const write=app.account.write;
+    if(failure==='write')app.account.write=async()=>{throw Error('private file name');};
+    else app.surfaces.get('Desktop').saveLayout=()=>false;
+    const make=(tag,cls='',textContent='')=>{
+      const node={tag,cls,textContent,dataset:{},value:'',isConnected:true,
+        append(){},setAttribute(){},focus(){this.focused=true;},
+        addEventListener(type,listener){this[type]=listener;}};
+      nodes.push(node);
+      return node;
+    };
+    Object.assign(app,{make,textButton:label=>make('button','',label),applyScreenKeyboardPolicy(){}});
+    const method=desktop.slice(desktop.indexOf('  showAccountForm('),desktop.indexOf('  async showDeviceStorage('));
+    const surface=vm.runInContext('({'+method+'})',app);
+    Object.assign(surface,{root:{append(){}},closePopups(){for(const n of nodes)n.isConnected=false;},
+      popupBackdrop(){},positionPopup(){},localLeft(){},localTop(){}});
+    surface.showAccountForm('register',{});
+    const current=()=>nodes.filter(n=>n.isConnected);
+    const form=()=>current().find(n=>n.tag==='form');
+    const field=name=>current().find(n=>n.name===name);
+    const secret=field('password'),repeat=field('confirmation');
+    field('username').value='Tester';
+    secret.value=repeat.value='secret';
+    await form().submit({preventDefault(){}});
+    assert.deepEqual(calls,['register']);
+    assert.equal(secret.value,'');
+    assert.equal(repeat.value,'');
+    assert.equal(field('confirmation'),undefined);
+    assert.equal(field('password').value,'');
+    assert.equal(field('password').autocomplete,'current-password');
+    assert.equal(field('username').value,'Tester');
+    assert.equal(current().find(n=>n.tag==='h3').textContent,'Sign in');
+    const problem=current().find(n=>n.cls==='account-error');
+    assert.ok(problem.focused);
+    assert.match(problem.textContent,/account was created.*sign in/i);
+    assert.doesNotMatch(problem.textContent,/secret|private/);
+    assert.equal(app.currentSession.public.kind,'anonymous');
+    app.surfaces.get('Desktop').saveLayout=()=>true;
+    app.account.write=write;
+    field('password').value='secret';
+    await form().submit({preventDefault(){}});
+    assert.deepEqual(calls,['register','signin']);
+    assert.equal(app.currentSession.public.kind,'registered');
+    assert.deepEqual(app.account.writes,['File (guest)']);
+  }
 });

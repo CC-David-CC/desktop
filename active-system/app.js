@@ -1107,17 +1107,23 @@ class Desktop {
       else if(identityConfig?.identity.mode==='server'&&identityConfig.accounts?.actions?.includes('signin')){
         popup.append(make('p','',"This service is only for David's KSU friends and family. Anyone else using it is violating the terms of service. This restriction is not currently enforced."));
         const actions=make('div','account-actions');
-        for(const [mode,label] of [['register','Register'],['signin','Sign in']]){const b=textButton(label,()=>this.showAccountForm(mode,anchor));b.dataset.accountAction=mode;b.disabled=accountTransition;actions.append(b);}popup.append(actions);
+        const unfinished=guestPromotion?.guest===currentSession;
+        if(unfinished)popup.append(make('p','','Your guest files are still here. Sign in to the same account to finish the transfer.'));
+        for(const [mode,label] of [['register','Register'],['signin','Sign in']]){
+          const b=textButton(label,()=>this.showAccountForm(mode,anchor));
+          b.dataset.accountAction=mode;b.disabled=accountTransition||(unfinished&&mode==='register');actions.append(b);
+        }
+        popup.append(actions);
       }else popup.append(make('p','','Accounts are unavailable in this preview.'));
       this.appendNetworkInfo(popup);popup.append(textButton('Device storage',()=>this.showDeviceStorage(anchor)));if(currentSession)popup.append(textButton('End session',()=>endSession()));
     }
     if(type!=='workspaces')popup.append(textButton('Close',()=>this.closePopups()));this.root.append(popup);this.popupBackdrop();this.positionPopup(popup,this.localLeft(anchor),this.localTop(anchor));
   }
-  showAccountForm(mode,anchor){
+  showAccountForm(mode,anchor,resume){
     this.closePopups();
     const popup=make('div','status-popup account-popup popup'),form=make('form','account-form');
     popup.dataset.statusType='account';popup.setAttribute('aria-label',mode==='register'?'Register account':'Sign in');
-    popup.append(make('h3','',mode==='register'?'Register':'Sign in'),make('p','',mode==='register'?'Register to keep your temporary files in your new account.':guestPromotion?'Sign in to the same account to finish transferring your temporary files.'
+    popup.append(make('h3','',mode==='register'?'Register':'Sign in'),make('p','',mode==='register'?'Register to keep your temporary files in your new account.':guestPromotion?'Sign in to the same account to finish transferring your guest files. Matching copies will be checked and skipped.'
       :enabledApp('terminal-arm64')?'Signing in moves files from this temporary workspace to your account. You can review duplicate names before anything is copied.'
       :'Signing in opens your existing account and discards your temporary guest files.'));
     const field=(name,label,type,autocomplete)=>{const wrapper=make('label','',label),input=make('input');input.name=name;input.type=type;input.required=true;input.autocomplete=autocomplete;input.setAttribute('aria-label',label);input.maxLength=type==='password'?(mode==='register'?64:256):28;input.minLength=type==='password'?1:3;if(type!=='password'){input.pattern='[a-zA-Z][a-zA-Z0-9]{2,27}';input.autocapitalize='none';input.spellcheck=false;}wrapper.append(input);form.append(wrapper);return input;};
@@ -1135,7 +1141,9 @@ class Desktop {
         +' If a renewal is unfunded, you have '+recovery+' to recharge or export your work.'));
     }
     form.append(make('p','account-hint',mode==='register'?'Username: 3–28 letters or numbers, starting with a letter. Password: 4–32 characters.':'Enter your username and password.'));
-    const error=make('p','account-error');error.setAttribute('role','alert');form.append(error);
+    const progress=make('p','account-hint'),error=make('p','account-error');
+    progress.hidden=true;error.setAttribute('role','alert');error.tabIndex=-1;form.append(progress,error);
+    if(resume){username.value=resume.name;error.textContent=resume.message;}
     const actions=make('div','account-actions'),submit=make('button','',mode==='register'?'Register':'Sign in');submit.type='submit';
     const keyboard=textButton('Keyboard',()=>{setScreenKeyboardEnabled(true);username.focus({preventScroll:true});});keyboard.type='button';
     const cancel=textButton('Cancel',()=>this.closePopups());cancel.type='button';actions.append(submit,keyboard,cancel);form.append(actions);
@@ -1145,11 +1153,37 @@ class Desktop {
       if(confirmation&&password.value!==confirmation.value){error.textContent='Passwords do not match.';return;}
       const name=username.value,secret=password.value;password.value='';if(confirmation)confirmation.value='';
       submit.disabled=true;cancel.disabled=true;submit.textContent=mode==='register'?'Registering…':'Signing in…';
-      try{await changeAccount(mode,name,secret,()=>form.isConnected);}
-      catch(failure){if(form.isConnected)error.textContent=failure.message;}
-      finally{submit.disabled=false;cancel.disabled=false;submit.textContent=mode==='register'?'Register':'Sign in';}
+      let lastAnnouncement=0;
+      try{
+        await changeAccount(mode,name,secret,()=>form.isConnected,text=>{
+          if(!form.isConnected || progress.textContent===text)return;
+          const first=progress.hidden;
+          progress.hidden=false;progress.textContent=text;
+          if(first)this.positionPopup(popup,this.localLeft(anchor),this.localTop(anchor));
+          // The live region is outside the inert desktop. Avoid announcing every tiny file.
+          const now=Date.now();
+          if(first || now-lastAnnouncement>=1000){feedback(text);lastAnnouncement=now;}
+        });
+        // Registration can succeed even if a later layout or edit check stops sign-in.
+        if(mode==='register' && form.isConnected && guestPromotion?.guest===currentSession)
+          this.showAccountForm('signin',anchor,{name,message:'Your account was created. Keep this tab open and sign in to finish the transfer.'});
+      }catch(failure){
+        if(!form.isConnected)return;
+        if(!progress.hidden)feedback('');
+        if(mode==='register' && guestPromotion?.guest===currentSession){
+          this.showAccountForm('signin',anchor,{name,message:failure.message});
+        }else{
+          progress.hidden=true;error.textContent=failure.message;
+          this.positionPopup(popup,this.localLeft(anchor),this.localTop(anchor));
+          error.focus();
+        }
+      }finally{
+        progress.hidden=true;progress.textContent='';
+        submit.disabled=false;cancel.disabled=false;submit.textContent=mode==='register'?'Register':'Sign in';
+      }
     });
     popup.append(form);this.root.append(popup);applyScreenKeyboardPolicy(form);this.popupBackdrop();this.positionPopup(popup,this.localLeft(anchor),this.localTop(anchor));
+    if(resume)error.focus();
   }
   async showDeviceStorage(anchor){
     this.closePopups();const popup=make('div','status-popup popup'),status=make('p','','Checking browser storage…');popup.setAttribute('aria-label','Device storage');
@@ -1596,7 +1630,8 @@ async function restoreOrStartGuestSession(){
   return {public:{sid:id,sub:'anon:'+id,name:'Anon',kind:'anonymous'},trust:{level:'local'}};
 }
 let guestPromotion = null;
-async function changeAccount(mode,username='',password='',stillWanted=()=>true){
+async function changeAccount(mode,username='',password='',stillWanted=()=>true,onTransfer=()=>{}){
+  let transfer;
   if(accountTransition||sessionEnding)throw Error('An account change is already in progress.');
   accountTransition=true;let approved, pausedGuest, thawGuest, transferringWorkspace;
   const resumeFileWriters=[];
@@ -1649,14 +1684,16 @@ async function changeAccount(mode,username='',password='',stillWanted=()=>true){
             throw new GuestTransferIssue('The session or workspace changed during transfer.');
           guest.files.check();files.check();
         };
-        await promoteGuestHome(guest.files,files,{check,copies:promotion.copies,review:rows=>reviewGuestCopies(rows,check)});
+        await promoteGuestHome(guest.files,files,{check,copies:promotion.copies,
+          review:(rows,links,uncertain)=>reviewGuestCopies(rows,check,links,uncertain),
+          progress:state=>{transfer=state;onTransfer(guestTransferProgress(state));}
+        });
         check();
       }catch(error){
         await logoutAccountSession(next).catch(()=>{});
-        const reason=error instanceof GuestTransferIssue?error.message:
-          'Transfer stopped. Some copies may already be saved.';
+        const reason=error instanceof GuestTransferIssue?error.message:'Transfer stopped.';
         throw Error(reason+(mode==='register'?' Your account was created.':'')+
-          ' Guest files remain in this tab. Sign in to the same account to continue.');
+          guestTransferRecovery(transfer)+' Guest files remain in this tab. Keep it open and sign in to the same account to continue.');
       }
     }
     if(previous){try{await logoutAccountSession(previous);}catch(error){await logoutAccountSession(next).catch(()=>{});feedback('Could not confirm sign-out. The server may have ended your session; recover your work or try again.');return;}}
@@ -1676,10 +1713,11 @@ async function changeAccount(mode,username='',password='',stillWanted=()=>true){
     // This release uses the shared server-authoritative account file service.
     for(const surface of surfaces.values()){surface.closePopups();surface.restoreLayout();surface.render();}
     if(v86Instance&&guestFiles.ready)v86Instance.create_file('/session.json',new TextEncoder().encode(JSON.stringify({sessionId:next.id,kind:next.kind,displayName:next.displayName}))).catch(()=>{});
+    const verified=transfer?.verified?' Verified '+transfer.verified+' guest file'+(transfer.verified===1?'':'s')+'.':'';
     if(mode==='register'&&identityConfig?.codiCoin?.signupAmount){
       const amount=new Intl.NumberFormat().format(BigInt(identityConfig.codiCoin.signupAmount));
-      feedback('Your starting balance is '+amount+' CC.');
-    }else feedback(mode==='anonymous'?'Signed out. Continuing as Anon.':'Signed in as '+next.displayName+'.');
+      feedback('Your starting balance is '+amount+' CC.'+verified);
+    }else feedback(mode==='anonymous'?'Signed out. Continuing as Anon.':'Signed in as '+next.displayName+'.'+verified);
   }finally{
     thawGuest?.();
     if(transferringWorkspace)transferringWorkspace.transferring=false;
