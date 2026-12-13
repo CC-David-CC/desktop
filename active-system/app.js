@@ -1029,6 +1029,12 @@ class Desktop {
     const width=this.workWidth(),height=this.viewport.clientHeight;
     const w={id:this.nextId++,app,title:title||personal?.name||names[app]||applicationName(app),workspace:this.current,
       w:Math.min(820,Math.round(width*.8)),h:Math.min(540,Math.round(height*.8))};
+    // Only a window opened by the current phone app has a return target.
+    if(this.singleApp && this.active!==null){
+      const origin=this.windows.find(item=>item.id===this.active && !item.minimized &&
+        item.workspace===this.current && accountWindow(item));
+      if(origin)w.returnTo=origin.id;
+    }
     if(recordContext)w.recordContext=recordContext;
     if((app==='text'||app==='calculator') && !matchMedia('(pointer: coarse)').matches)w.focusWhenReady=true;
     w.x=Math.min(170+offset,Math.floor((width-w.w)/2));
@@ -1181,9 +1187,13 @@ class Desktop {
       if(w.app==='terminal')closeTerminal(w.id);
       if(w.previewBytes)w.previewBytes.fill(0);
       this.windows=this.windows.filter(n=>n.id!==w.id);
-      if(this.active===w.id)this.active=null;
+      if(this.active===w.id){
+        const origin=this.singleApp && w.returnTo!==undefined && this.windows.find(item=>
+          item.id===w.returnTo && !item.minimized && item.workspace===this.current && accountWindow(item));
+        this.active=origin ? origin.id : null;
+      }
       this.render();
-      if(this.singleApp)this.root.querySelector('.app-menu-button')?.focus({preventScroll:true});
+      if(this.singleApp && this.active===null)this.root.querySelector('.app-menu-button')?.focus({preventScroll:true});
     };
     if(!dirty()){close();return;}
     if(w.closeDialog?.isConnected)return;
@@ -1195,7 +1205,28 @@ class Desktop {
     controls.append(textButton('Keep editing',()=>finish(false)),textButton('Discard changes',()=>finish(true),'codi-confirm-danger'));dialog.append(title,message,controls);document.body.append(dialog);w.closeDialog=dialog;
     dialog.addEventListener('cancel',event=>{event.preventDefault();finish(false);});dialog.showModal();controls.firstElementChild.focus();
   }
+  bindDocumentTitle(w) {
+    if(!['pdf-viewer','spreadsheet','document-editor','image-editor','data-explorer'].includes(w.app))return;
+    if(Object.getOwnPropertyDescriptor(w,'title')?.set)return;
+    let title=w.title;
+    // These apps set w.title after an asynchronous open or save. A full
+    // render here would replace the Desktop controls and disturb focus.
+    Object.defineProperty(w,'title',{
+      enumerable:true,configurable:true,get:()=>title,
+      set:value=>{
+        if(typeof value!=='string'||value===title)return;
+        title=value.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g,'�');
+        if(!this.windows.includes(w)||!accountWindow(w))return;
+        const win=this.root.querySelector('[data-window="'+w.id+'"]');
+        if(!win)return;
+        const label=displayedWindowTitle(w);
+        win.querySelector('.caption-text').textContent=label;
+        win.setAttribute('aria-label',label);
+      }
+    });
+  }
   renderWindow(w) {
+    this.bindDocumentTitle(w);
     this.fitWindow(w);
     const win=make('section','window'+(this.active===w.id?' focused':'')+(w.rolled?' rolled':''));
     win.dataset.window=w.id;win.dataset.appId=w.app;win.setAttribute('aria-label',displayedWindowTitle(w));win.style.left=w.x+'px';win.style.top=w.y+'px';

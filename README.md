@@ -77,3 +77,9 @@ colors, rail order or account-file server behavior changes for this feature.
 Local Chromium 141 tests on 2026-12-12 exercised the normal WebOS launcher with Intel UHD 620 and SwiftShader. Both renderers supported zoom on desktop in Weather Maps. New guests start with Apps visible. Open Weather or Weather Maps under **Weather & Maps** when needed. Signed-in users keep their saved layout and preferred forecast city. Files navigation, Text Editor and Calculator ran at 390 and 1366 CSS pixels on Intel graphics and at 390, 820 and 1366 on SwiftShader. Narrow layouts used emulated touch. These workflows did not require a dedicated GPU. Each application still needs its own graphics checks.
 
 The Files title follows the active folder. Text Editor and Calculator request typing focus on keyboard desktops. Touch users tap to edit. If a different window becomes active while the app loads, Desktop checks the active workspace and window before offering focus. Run `node --test tests/*.test.mjs` for component checks.
+
+## Working across windows
+
+On a phone, open a file from Files. Close the editor to return to the same folder. From Document Editor you can also preview a PDF, close it to resume editing and then return to Files. A closed, minimized, inaccessible or off-workspace window stays hidden. Closing a background window leaves the current one active.
+
+The PDF Viewer, Spreadsheet, Image Editor, Document Editor and Data Explorer title bars follow the file when an open or save finishes. The accessible window name changes at the same time without rebuilding the window controls. The tests in `tests/phone-return.test.mjs` and `tests/files-title.test.mjs` cover the return path and delayed updates.

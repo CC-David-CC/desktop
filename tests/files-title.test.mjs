@@ -45,3 +45,25 @@ test('Files labels are plain text and do not carry direction overrides',()=>{
   view.updateFilesDirectory(w,'Documents/<a>\u202eWork');
   assert.equal(caption.textContent,'<a>�Work — Files');
 });
+
+test('document opens and saves update the visible caption and accessible name immediately',()=>{
+  for (const app of ['document-editor','spreadsheet','pdf-viewer','image-editor','data-explorer']) {
+    const {view,w,win,caption}=fixture();
+    w.app=app;
+    view.bindDocumentTitle(w);
+    view.bindDocumentTitle(w);
+    w.title='Daily notes — Report';
+    assert.equal(caption.textContent,w.title);
+    assert.equal(win['aria-label'],w.title);
+    w.title='A\u202eB';
+    assert.equal(caption.textContent,'A�B');
+    const prior=caption.textContent;
+    w.owner='other';
+    w.title='Denied';
+    assert.equal(caption.textContent,prior);
+    w.owner='account';
+    view.windows=[];
+    w.title='Closed';
+    assert.equal(caption.textContent,prior);
+  }
+});
