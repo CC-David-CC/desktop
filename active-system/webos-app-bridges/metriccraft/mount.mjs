@@ -6,6 +6,55 @@ const fileType = path => types.find(ext => path.toLowerCase().endsWith(ext));
 const basename = path => path.split('/').at(-1);
 const maxReport = 128 * 1024 * 1024;
 const maxSource = 32 * 1024 * 1024;
+const startHint = 'Home → Get Data imports rows. File → Open loads a report.';
+const reportHint = 'Choose Table for rows. Then choose Report → Insert → New page.';
+
+function addHelp(footer, signal) {
+  const trigger = document.createElement('button');
+  trigger.type = 'button';
+  trigger.textContent = 'Help';
+  trigger.setAttribute('aria-label', 'Report help and licenses');
+  const help = document.createElement('div');
+  help.id = 'metriccraft-help-' + crypto.randomUUID();
+  help.className = 'metriccraft-help';
+  help.tabIndex = 0;
+  help.setAttribute('role', 'region');
+  help.setAttribute('aria-label', 'Report help');
+  help.hidden = true;
+  trigger.setAttribute('aria-controls', help.id);
+  trigger.setAttribute('aria-expanded', 'false');
+  const steps = document.createElement('ol');
+  for (const text of [
+    'Choose Home → Get Data and select a CSV, TSV, text, Excel (.xlsx) or Parquet file in Files.',
+    'Choose Table beside Report to see the rows. On wide screens, look on the left.',
+    'Choose Report → Insert → New page. Importing data alone leaves the report blank.',
+    'File → Save includes the data in a .mcraft report. Use Save as for a copy and File → Open to return.',
+  ]) {
+    const step = document.createElement('li');
+    step.textContent = text;
+    steps.append(step);
+  }
+  const legal = document.createElement('a');
+  legal.href = new URL('./legal/NOTICES.txt', import.meta.url).href;
+  legal.textContent = 'Source and licenses';
+  legal.target = '_blank';
+  legal.rel = 'noopener';
+  help.append(steps, legal);
+  footer.append(trigger, help);
+  function show(open) {
+    help.hidden = !open;
+    trigger.setAttribute('aria-expanded', String(open));
+    if (open) help.scrollTop = 0;
+    trigger.focus();
+  }
+  trigger.addEventListener('click', () => show(help.hidden), {signal});
+  footer.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || help.hidden) return;
+    event.preventDefault();
+    event.stopPropagation();
+    show(false);
+  }, {signal});
+}
 
 function filename(name) {
   if (!name || name === '.' || name === '..' || /[\\/:\u0000-\u001f]/.test(name)) throw Error('Enter a valid file name.');
@@ -34,16 +83,15 @@ export function mount(host) {
   style.href = new URL('./workspace.css', import.meta.url).href;
   const frame = document.createElement('iframe');
   frame.title = 'MetricCraft report editor';
+  // A failed Files launch leaves the canvas mounted without a command loop.
+  frame.inert = true;
   const footer = document.createElement('footer');
   const status = document.createElement('span');
   status.setAttribute('role', 'status');
+  status.setAttribute('aria-atomic', 'true');
   status.textContent = 'Starting MetricCraft…';
-  const legal = document.createElement('a');
-  legal.href = new URL('./legal/NOTICES.txt', import.meta.url).href;
-  legal.textContent = 'Source and licenses';
-  legal.target = '_blank';
-  legal.rel = 'noopener';
-  footer.append(status, legal);
+  footer.append(status);
+  addHelp(footer, signal);
   element.append(style, frame, footer);
 
   const connected = Promise.withResolvers();
@@ -93,7 +141,7 @@ export function mount(host) {
     workspace();
     editor.open(data);
     bind({path, sha256});
-    tell('Opened ' + basename(path) + ' from Files.');
+    tell('Opened ' + basename(path) + '. ' + reportHint);
   }
   function pickWorkbookItem(items) {
     if (!items.length) throw Error('No worksheets or tables were found.');
@@ -140,12 +188,12 @@ export function mount(host) {
     if (!item) return;
     workspace();
     editor.import(name, data, ...item);
-    tell('Imported ' + name + ' from Files. Source data is included when you save.');
+    tell('Imported ' + name + '. ' + reportHint + ' Saving includes the data.');
   }
   async function destination() {
     const folder = await pick([], true);
     if (folder == null) return null;
-    const value = await host.ui.prompt('File name', {
+    const value = await host.ui.prompt('Report name (.mcraft added automatically)', {
       title: 'Save MetricCraft report', value: binding ? basename(binding.path) : 'Untitled.mcraft', confirmLabel: 'Save', signal,
     });
     if (value == null) return null;
@@ -156,23 +204,31 @@ export function mount(host) {
   async function save(asCopy) {
     const current = asCopy ? null : binding;
     const path = current?.path ?? await destination();
-    if (!path) return;
+    if (!path) {
+      workspace();
+      tell(editor.dirty() ? 'Save canceled. Changes are still unsaved.' : 'Save canceled.');
+      return;
+    }
     workspace();
     const revision = editor.revision();
     const bytes = new Uint8Array(editor.snapshot());
+    tell('Saving ' + basename(path) + '…');
     let result;
     try {
       result = await workspace().write(path, bytes, current?.sha256 ?? null, {signal});
     } catch (error) {
-      if (error.status !== 409) throw error;
-      throw Error(current ? 'This report changed in Files. Use Save as to keep both versions.' :
-        'A file already has that name. Choose another name.');
+      if (!valid()) throw error;
+      if (error?.status !== 409) throw Error('Save unconfirmed. Check Files before trying File → Save again. ' + (error?.message || ''));
+      throw Error(current ? 'This report changed in Files. Use File → Save as to keep both versions.' :
+        'A file already has that name. Use File → Save as and choose another name.');
     }
     workspace();
-    if (!revisionPattern.test(result.sha256)) throw Error('Files did not confirm the save.');
+    if (!revisionPattern.test(result?.sha256)) throw Error('Save unconfirmed. Check Files before trying File → Save again.');
     bind({path, sha256: result.sha256});
     editor.saved(revision);
-    tell('Saved ' + basename(path) + ' in Files.');
+    tell('Saved ' + basename(path) + '. ' + (editor.dirty()
+      ? 'Newer edits are unsaved. Choose File → Save again.'
+      : 'File → Open reopens the report. Table shows rows.'));
   }
   async function dispatch(action) {
     if (busy || transferring) return;
@@ -187,7 +243,7 @@ export function mount(host) {
         workspace();
         editor.new_document();
         bind(null);
-        tell('New report.');
+        tell('New report. ' + startHint);
       } else if (action === 'home.getData') {
         const path = await pick(sourceTypes);
         if (path != null) await importData(path);
@@ -195,10 +251,13 @@ export function mount(host) {
         await save(action === 'file.saveAs');
       }
     } catch (error) {
-      if (error?.name !== 'AbortError') tell(error instanceof Error ? error.message : String(error));
+      if (error?.name === 'AbortError' || !valid()) return;
+      const hint = action === 'home.getData' ? ' Retry with Home → Get Data.' :
+        action === 'file.open' ? ' Choose a report with File → Open.' : '';
+      tell((error instanceof Error ? error.message : String(error)) + hint);
     } finally {
       busy = false;
-      if (!signal.aborted) frame.contentDocument?.querySelector('canvas')?.focus();
+      if (!signal.aborted && !footer.contains(document.activeElement)) frame.contentDocument?.querySelector('canvas')?.focus();
     }
   }
 
@@ -228,21 +287,25 @@ export function mount(host) {
       if (busy || editor.dirty()) throw Error('Finish saving the MetricCraft file before transferring Files.');
       transferring = true;
       frame.inert = true;
-      return () => { frame.inert = false; transferring = false; };
+      return () => { frame.inert = !pulse; transferring = false; };
     });
     if (launch) {
       if (launch.storage !== 'account' || launch.owner !== owner) throw Error('Open the report from My files.');
       await open(filesPath(launch.path), launch.restore ? undefined : launch.sha256);
     } else {
-      tell('MetricCraft is ready.');
+      tell(startHint);
     }
+    workspace();
     pulse = setInterval(() => {
       if (!valid() || busy || transferring) return;
       const action = editor.take_request();
       if (action) void dispatch(action);
     }, 100);
+    frame.inert = false;
   })().finally(() => clearTimeout(timeout));
-  ready.catch(error => tell(error.message));
+  ready.catch(error => tell(error.message + (host.w.launchContext
+    ? ' Close this window and reopen the current report from Files.'
+    : ' Close this window and reopen MetricCraft.')));
   window.addEventListener('beforeunload', event => {
     let dirty = false;
     try { dirty = editor?.dirty(); } catch { dirty = true; }

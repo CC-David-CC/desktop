@@ -1,5 +1,6 @@
 .metriccraft-workspace {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) auto;
   min-width: 0;
   min-height: 0;
@@ -8,31 +9,77 @@
 }
 
 .metriccraft-workspace iframe {
+  min-height: 0;
   width: 100%;
   height: 100%;
   border: 0;
 }
 
 .metriccraft-workspace footer {
-  display: flex;
-  flex-flow: row wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 4px 12px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 8px;
   margin: 0;
   padding: 4px 8px;
   color: inherit;
-  font: 12px system-ui, sans-serif;
+  font: 14px/1.3 system-ui, sans-serif;
+}
+
+@media (max-width: 720px), (pointer: coarse) {
+  .metriccraft-workspace footer {
+    font-size: 16px;
+  }
 }
 
 .metriccraft-workspace footer [role="status"] {
-  flex: 1 1 16rem;
-  min-width: 0;
+  max-height: min(8em, 24vh);
+  overflow: auto;
   overflow-wrap: anywhere;
 }
 
-.metriccraft-workspace a {
+.metriccraft-workspace footer button,
+.metriccraft-workspace footer a {
+  display: inline-flex;
+  align-items: center;
+  min-width: 44px;
+  min-height: 44px;
+  font: inherit;
   color: #8bcaff;
+}
+
+.metriccraft-workspace footer button {
+  padding: 0 10px;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.metriccraft-workspace footer button:is(:hover, [aria-expanded="true"]) {
+  background: #303a44;
+}
+
+.metriccraft-workspace footer :focus-visible {
+  outline: 2px solid white;
+  outline-offset: -2px;
+}
+
+.metriccraft-workspace .metriccraft-help {
+  grid-column: 1 / -1;
+  max-height: min(15em, 32vh);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  border-top: 1px solid #595959;
+}
+
+.metriccraft-workspace .metriccraft-help ol {
+  margin: 6px 0 0;
+  padding-inline-start: 1.6em;
+}
+
+.metriccraft-workspace .metriccraft-help li + li {
+  margin-top: 4px;
 }
 
 .metriccraft-workspace dialog label {

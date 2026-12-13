@@ -1,5 +1,6 @@
 .projectcraft-workspace {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) auto;
   min-width: 0;
   min-height: 0;
@@ -13,24 +14,64 @@
   border: 0;
 }
 
-.projectcraft-workspace footer {
+.projectcraft-bar {
   display: flex;
-  flex-flow: row wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 4px 12px;
-  margin: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  max-height: 45vh;
+  overflow: auto;
   padding: 4px 8px;
-  color: inherit;
-  font: 12px system-ui, sans-serif;
+  background: #1e1e1e;
+  color: #ededed;
+  font: 14px/1.3 system-ui, sans-serif;
 }
 
-.projectcraft-workspace footer [role="status"] {
-  flex: 1 1 16rem;
+.projectcraft-bar [role="status"] {
+  flex: 1 1 18rem;
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.projectcraft-workspace a {
+.projectcraft-bar [data-state="dirty"] { color: #ffdc89; }
+.projectcraft-bar [data-state="error"] { color: #ffb6ae; }
+
+.projectcraft-controls {
+  display: flex;
+  flex: 1 0 auto;
+  flex-wrap: wrap;
+  justify-content: end;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.projectcraft-controls button {
+  box-sizing: border-box;
+  min-width: 44px;
+  min-height: 44px;
+  border: 1px solid #92999f;
+  border-radius: 5px;
+  padding: 5px 10px;
+  color: #fff;
+  background: #33383c;
+  font: inherit;
+  cursor: pointer;
+}
+
+.projectcraft-controls button:enabled:hover,
+.projectcraft-controls button[aria-expanded="true"] { background: #325877; }
+.projectcraft-controls button:disabled { color: #c3c3c3; cursor: default; }
+.projectcraft-bar :focus-visible { outline: 2px solid #ffdc89; outline-offset: 1px; }
+.projectcraft-help { flex-basis: 100%; }
+.projectcraft-help p { margin: 4px 0; }
+.projectcraft-help a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
   color: #8bcaff;
+}
+
+@media (pointer: coarse), (max-width: 600px) {
+  .projectcraft-bar { font-size: 16px; }
+  .projectcraft-controls button { flex: 1 0 auto; }
 }
