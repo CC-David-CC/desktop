@@ -1042,7 +1042,8 @@ class Desktop {
     if(app==='account-management'&&!signedInSubject()){feedback('Sign in to use Account Management.');return null;}
     if(app==='webos-chat'&&!signedInSubject()){feedback('Sign in to use Chat.');return null;}
     if(app==='moodle'&&!signedInSubject()){feedback('Sign in to open Classes.');return null;}
-    if(['ai-chat','open-webui'].includes(app)&&!signedInSubject()){feedback('Sign in to use AI Chat.');return null;}
+    if(app==='open-webui'&&!signedInSubject()){feedback('Sign in to use Open WebUI.');return null;}
+    if(app==='ai-chat'&&!signedInSubject()){feedback('Sign in to use AI Chat.');return null;}
     if(app==='mailcraft'&&!signedInSubject()){feedback('Sign in to use MailCraft.');return null;}
     const personal=accountApp(app);
     if(isAccountApp(app)&&!personal){feedback('Sign in to open your apps.');return null;}
