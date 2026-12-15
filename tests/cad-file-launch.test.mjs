@@ -48,3 +48,29 @@ for (const kind of ['anonymous', 'registered']) {
     });
   }
 }
+
+for (const kind of ['anonymous', 'registered']) {
+  test('Pocket Golf focuses the same revision and opens changed ' + kind + ' rounds separately', () => {
+    const {desktop, owner} = fixture(kind);
+    const resource = {
+      owner,
+      storage: kind === 'anonymous' ? 'temporary' : 'mirror',
+      version: 1,
+      path: '/Documents/Pocket Golf.game.json',
+      sha256: 'a'.repeat(64),
+    };
+    for (const change of [{owner: 'other'}, {sha256: 'invalid'}, {path: '/Documents/../bad.game.json'}]) {
+      assert.throws(() => desktop.open('pocket-golf', {...resource, ...change}));
+    }
+    const {sha256, ...legacy} = resource;
+    if (kind === 'anonymous') assert.throws(() => desktop.open('pocket-golf', legacy));
+    const first = desktop.open('pocket-golf', resource);
+    assert.equal(first.launchContext.sha256, sha256);
+    assert.equal(first.title, 'Pocket Golf.game.json — Pocket Golf');
+    assert.equal(desktop.open('pocket-golf', resource), first);
+    const second = desktop.open('pocket-golf', {...resource, sha256: 'b'.repeat(64)});
+    assert.notEqual(second, first);
+    assert.equal(first.launchContext.sha256, sha256);
+    assert.equal(desktop.windows.length, 2);
+  });
+}
