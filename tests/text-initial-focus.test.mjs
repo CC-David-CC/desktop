@@ -34,3 +34,8 @@ test('Calculator requests initial focus only with a fine pointer', () => {
 test('other applications retain their initial focus behavior', () => {
   assert.equal(open('files', false).focusWhenReady, undefined);
 });
+
+test('Narrator focuses the manuscript on desktop without opening the touch keyboard', () => {
+  assert.equal(open('narrator', false).focusWhenReady, true);
+  assert.equal(open('narrator', true).focusWhenReady, undefined);
+});

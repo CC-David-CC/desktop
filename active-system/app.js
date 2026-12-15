@@ -1103,7 +1103,7 @@ class Desktop {
       if(origin)w.returnTo=origin.id;
     }
     if(recordContext)w.recordContext=recordContext;
-    if((app==='text'||app==='calculator') && !matchMedia('(pointer: coarse)').matches)w.focusWhenReady=true;
+    if((app==='text'||app==='calculator'||app==='narrator') && !matchMedia('(pointer: coarse)').matches)w.focusWhenReady=true;
     w.x=Math.min(170+offset,Math.floor((width-w.w)/2));
     w.y=Math.min(80+offset,Math.floor((height-w.h)/2));
     this.toggleMaximize(w);
