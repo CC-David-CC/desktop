@@ -193,6 +193,7 @@ function signInFixture(){
   const root={inert:false,querySelectorAll:()=>[]};
   const app={
     ...runtime,changes,state,workspace,account,root,accountTransition:false,sessionEnding:false,currentSession:prior,
+    pendingWebUI:false,
     surfaces:new Map([['Desktop',{root,saveLayout:()=>true,closePopups(){},restoreLayout(){},render(){}}]]),
     temporaryWorkspaces:new WeakMap([[prior,workspace]]),sessionAccounts:new WeakMap(),
     sessionDirtyWindows:()=>[],sameDirtyWindows:()=>true,enabledApp:()=>true,
@@ -563,8 +564,8 @@ test('an interrupted registration opens Sign in, retains only the username and r
     if(failure==='write')app.account.write=async()=>{throw Error('private file name');};
     else app.surfaces.get('Desktop').saveLayout=()=>false;
     const make=(tag,cls='',textContent='')=>{
-      const node={tag,cls,textContent,dataset:{},value:'',isConnected:true,
-        append(){},setAttribute(){},focus(){this.focused=true;},
+      const node={tag,cls,textContent,dataset:{},style:{},children:[],value:'',isConnected:true,
+        append(...children){this.children.push(...children);},setAttribute(){},focus(){this.focused=true;},
         addEventListener(type,listener){this[type]=listener;}};
       nodes.push(node);
       return node;
