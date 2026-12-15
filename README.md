@@ -99,3 +99,10 @@ Clicking the confirmation button, tapping it and pressing Enter all submit the s
 Run `python3 tests/desktop-prompt.py` with Python Playwright and Chromium installed. Set `CHROMIUM` to the browser executable to use an existing installation. This isolated test covers focus, validation, one submission per confirmation and cancellation on abort.
 
 In the WebOS browser preview, FontCraft project save, Save As and PNG export each wrote one revision. Invalid names and canceled prompts wrote none. Chromium on Linux passed with NVIDIA RTX PRO 6000 graphics and SwiftShader software rendering at 390, 820 and 1366 CSS pixels. Touch input was emulated. Physical devices and other browsers remain unverified.
+
+## Arduino Simulator titles
+
+The WebOS preview on December 15, 2026 verified that switching examples,
+saving firmware and reopening the file updated the visible title and
+accessible window name. The guest workflow passed in Chromium with NVIDIA
+graphics and with explicitly enabled SwiftShader software rendering.
