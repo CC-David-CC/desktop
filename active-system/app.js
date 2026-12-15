@@ -1381,6 +1381,8 @@ async function recoverDesktopSession(){
   try{
     const {refreshRecoveryPolicy}=await import('./assets/desktop/recovery-policy.mjs');
     await refreshRecoveryPolicy(identityConfig);
+    // The signed-out desktop is local. It has no server session to renew.
+    if(currentSession?.public.kind==='anonymous'&&currentSession.trust?.level==='local')return;
     try{await renewAccountSession(currentSession);}
     catch(error){
       if(error.status!==401)throw error;
