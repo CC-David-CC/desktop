@@ -356,12 +356,42 @@ async function workspaceMirrorContext() {
 function appInput(label,value=''){const n=make('input');n.value=value;n.setAttribute('aria-label',label);return n;}
 const serverFilesAvailable=()=>window.CODI_PRIVATE_FILES_UI===1&&identityConfig?.gateway?.version==='codi-user-files/1';
 const sessionFileClients=new WeakMap();
-async function serverFileContext(){
+function serverFileConnection(){
   const session=currentSession,owner=signedInSubject();
   if(!serverFilesAvailable()||!owner)throw Error('Sign in to use your private server files.');
-  const valid=()=>currentSession===session&&signedInSubject()===owner;
-  if(!sessionFileClients.has(session))sessionFileClients.set(session,new accountServices.UserFiles(sessionAccounts.get(session).createFileAuthority()));
-  return {owner,valid,files:sessionFileClients.get(session)};
+  let connection=sessionFileClients.get(session);
+  if(connection&&connection.owner!==owner)throw Error('Account changed. Reopen your files.');
+  if(!connection){
+    const valid=()=>currentSession===session&&signedInSubject()===owner;
+    const raw=new accountServices.UserFiles(sessionAccounts.get(session).createFileAuthority());
+    const confirmedMutations=new Map();
+    for(const method of ['write','mkdir','rename','remove']){
+      confirmedMutations.set(method,async (...args)=>{
+        const receipt=await raw[method](...args);
+        // A mirror refresh must not change the result of a confirmed save.
+        if(valid()&&!mirrorSuspended&&mirrorSession===session){
+          try{mirrorInstance?.serverChanged?.();}catch{}
+        }
+        return receipt;
+      });
+    }
+    // Both views keep the same authority and request queue. Mirror writes
+    // bypass the app observer so reconciliation cannot wake itself.
+    const files=new Proxy(raw,{
+      get(client,method){
+        if(confirmedMutations.has(method))return confirmedMutations.get(method);
+        const value=Reflect.get(client,method,client);
+        return typeof value==='function'&&method!=='constructor'?value.bind(client):value;
+      }
+    });
+    connection={owner,valid,files,raw};
+    sessionFileClients.set(session,connection);
+  }
+  return connection;
+}
+async function serverFileContext(){
+  const {owner,valid,files}=serverFileConnection();
+  return {owner,valid,files};
 }
 // Refresh lists after shell operations without replacing editor/terminal DOM.
 setInterval(()=>guestFiles.changed(),2500);
@@ -378,14 +408,15 @@ async function mirrorFileContext(){
   if(mirrorSuspended||!owner||!serverFilesAvailable())throw Error('Sign in to use your files.');
   if(mirrorSession!==session){closeAccountMirror();mirrorSession=session;}
   if(!mirrorContextPromise){const generation=mirrorGeneration;mirrorContextPromise=(async()=>{
-    const [server,module,context]=await Promise.all([serverFileContext(),import('./storage/browser/mirror.mjs'),import('./storage/browser/account-context.mjs')]);
+    const {raw,valid}=serverFileConnection();
+    const [module,context]=await Promise.all([import('./storage/browser/mirror.mjs'),import('./storage/browser/account-context.mjs')]);
     if(generation!==mirrorGeneration||currentSession!==session||signedInSubject()!==owner)throw Error('Account changed. Reopen your files.');
-    const files=await context.openAccountFileMirror({issuer:identityConfig.identity.issuer,owner,server:server.files,valid:server.valid,storage:identityConfig.fileStorage??null});
+    const files=await context.openAccountFileMirror({issuer:identityConfig.identity.issuer,owner,server:raw,valid,storage:identityConfig.fileStorage??null});
     if(generation!==mirrorGeneration||currentSession!==session||signedInSubject()!==owner){files.close();throw Error('Account changed. Reopen your files.');}
     mirrorInstance=files;
     // Device storage requests persistence only from its explicit action.
     files.sync().catch(()=>{});
-    return {owner,files,valid:server.valid,path:module.filePath,name:module.fileName};
+    return {owner,files,valid,path:module.filePath,name:module.fileName};
   })().catch(error=>{if(generation===mirrorGeneration&&mirrorSession===session)mirrorContextPromise=null;throw error;});}
   return mirrorContextPromise;
 }
