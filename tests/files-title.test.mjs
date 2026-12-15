@@ -47,7 +47,7 @@ test('Files labels are plain text and do not carry direction overrides',()=>{
 });
 
 test('document opens and saves update the visible caption and accessible name immediately',()=>{
-  for (const app of ['document-editor','spreadsheet','pdf-viewer','image-editor','data-explorer','digital-logic','circuitjs']) {
+  for (const app of ['document-editor','spreadsheet','pdf-viewer','image-editor','data-explorer','digital-logic','circuitjs','falling-blocks']) {
     const {view,w,win,caption}=fixture();
     w.app=app;
     view.bindDocumentTitle(w);
@@ -97,4 +97,20 @@ test('CircuitJS shows the file or example only in its current window',()=>{
   w.title='Replaced.circuit — Circuit Simulator';
   assert.equal(caption.textContent,prior);
   assert.equal(win['aria-label'],prior);
+});
+
+test('Falling Blocks reflects a saved game and resets its caption on New game',()=>{
+  const {view,w,win,caption}=fixture();
+  w.app='falling-blocks';
+  w.title='Falling Blocks (preview)';
+  view.bindDocumentTitle(w);
+  for(const label of ['Score.game.json — Falling Blocks','Falling Blocks']){
+    w.title=label;
+    assert.equal(caption.textContent,label);
+    assert.equal(win['aria-label'],label);
+  }
+  w.owner='different';
+  w.title='Other.game.json — Falling Blocks';
+  assert.equal(caption.textContent,'Falling Blocks');
+  assert.equal(win['aria-label'],'Falling Blocks');
 });
