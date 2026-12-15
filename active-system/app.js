@@ -1326,7 +1326,7 @@ class Desktop {
     dialog.addEventListener('cancel',event=>{event.preventDefault();finish(false);});dialog.showModal();controls.firstElementChild.focus();
   }
   bindDocumentTitle(w) {
-    if(!['pdf-viewer','spreadsheet','document-editor','image-editor','data-explorer','digital-logic'].includes(w.app))return;
+    if(!['pdf-viewer','spreadsheet','document-editor','image-editor','data-explorer','digital-logic','circuitjs'].includes(w.app))return;
     if(Object.getOwnPropertyDescriptor(w,'title')?.set)return;
     let title=w.title;
     // These apps set w.title after an asynchronous open or save. A full

@@ -47,7 +47,7 @@ test('Files labels are plain text and do not carry direction overrides',()=>{
 });
 
 test('document opens and saves update the visible caption and accessible name immediately',()=>{
-  for (const app of ['document-editor','spreadsheet','pdf-viewer','image-editor','data-explorer','digital-logic']) {
+  for (const app of ['document-editor','spreadsheet','pdf-viewer','image-editor','data-explorer','digital-logic','circuitjs']) {
     const {view,w,win,caption}=fixture();
     w.app=app;
     view.bindDocumentTitle(w);
@@ -79,4 +79,22 @@ test('Digital Logic captions reflect example, save and reopen with the registere
     assert.equal(win['aria-label'],caption.textContent);
     assert.equal(runtime.displayedWindowTitle(w),caption.textContent);
   }
+});
+
+test('CircuitJS shows the file or example only in its current window',()=>{
+  const {view,w,win,caption}=fixture();
+  w.app='circuitjs';
+  runtime.applicationDisplayNames[w.app]=['Circuit Simulator','Circuit Simulator (CircuitJS)'];
+  view.bindDocumentTitle(w);
+  for(const name of ['Voltage divider','Graphical.circuit','Reopened.circuit']){
+    w.title=name+' — Circuit Simulator';
+    assert.equal(caption.textContent,name+' — Circuit Simulator (CircuitJS)');
+    assert.equal(win['aria-label'],caption.textContent);
+    assert.equal(runtime.displayedWindowTitle(w),caption.textContent);
+  }
+  const prior=win['aria-label'];
+  view.windows=[{...w}];
+  w.title='Replaced.circuit — Circuit Simulator';
+  assert.equal(caption.textContent,prior);
+  assert.equal(win['aria-label'],prior);
 });
