@@ -47,7 +47,7 @@ test('Files labels are plain text and do not carry direction overrides',()=>{
 });
 
 test('document opens and saves update the visible caption and accessible name immediately',()=>{
-  for (const app of ['document-editor','spreadsheet','pdf-viewer','image-editor','data-explorer']) {
+  for (const app of ['document-editor','spreadsheet','pdf-viewer','image-editor','data-explorer','digital-logic']) {
     const {view,w,win,caption}=fixture();
     w.app=app;
     view.bindDocumentTitle(w);
@@ -65,5 +65,18 @@ test('document opens and saves update the visible caption and accessible name im
     view.windows=[];
     w.title='Closed';
     assert.equal(caption.textContent,prior);
+  }
+});
+
+test('Digital Logic captions reflect example, save and reopen with the registered app label',()=>{
+  const {view,w,win,caption}=fixture();
+  w.app='digital-logic';
+  runtime.applicationDisplayNames[w.app]=['Digital Logic','Digital Logic Simulator (DigitalJS)'];
+  view.bindDocumentTitle(w);
+  for(const name of ['XOR example','XOR.logic.json','Reopened.logic.json']){
+    w.title=name+' — Digital Logic';
+    assert.equal(caption.textContent,name+' — Digital Logic Simulator (DigitalJS)');
+    assert.equal(win['aria-label'],caption.textContent);
+    assert.equal(runtime.displayedWindowTitle(w),caption.textContent);
   }
 });
