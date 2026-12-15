@@ -119,6 +119,15 @@ export function mount(host) {
     return receipt;
   }
 
+  // A Desktop dialog can leave focus on the parent document. Restore the
+  // native editor only while this window still owns the interaction.
+  function resumeEditor() {
+    const active = document.activeElement;
+    if (signal.aborted || view.inert || !view.isConnected || !context?.valid()) return;
+    if (active !== document.body && !view.closest('.window')?.contains(active)) return;
+    view.contentDocument?.getElementById('notecraft_canvas')?.focus({preventScroll: true});
+  }
+
   view.textcraftFiles = {
     onOpen(callback) {
       if (initialFile) {
@@ -132,12 +141,17 @@ export function mount(host) {
       finishStart();
     },
     failed(message) { startReject(Error(message)); },
-    setUnsaved(value) { dirty = value; },
+    setUnsaved(value) {
+      if (signal.aborted || dirty === value) return;
+      dirty = value;
+      if (dirty) status.textContent = 'Unsaved changes in TextCraft.';
+      else if (status.textContent === 'Unsaved changes in TextCraft.') status.textContent = 'No unsaved changes.';
+    },
     status(message) { if (!signal.aborted) status.textContent = message; },
     close() { host.desktop.requestWindowClose?.(host.w); },
     async open(types) {
       check();
-      const selected = await host.storage.pickWorkspaceFile({extensions: types.map(type => '.' + type), signal});
+      const selected = await host.storage.pickWorkspaceFile({extensions: types.map(type => '.' + type), signal}).finally(resumeEditor);
       if (!selected) return null;
       const file = await read(workspacePath(selected));
       status.textContent = 'Opened ' + file.name;
@@ -150,9 +164,14 @@ export function mount(host) {
     },
     async saveAs(name, extension) {
       check();
-      const selected = await host.storage.pickWorkspaceFile({foldersOnly: true, signal});
-      if (selected == null) return null;
-      const choice = await host.ui.prompt('File name', {title: 'Save TextCraft document', value: name, confirmLabel: 'Save', signal});
+      let selected, choice;
+      try {
+        selected = await host.storage.pickWorkspaceFile({foldersOnly: true, signal});
+        if (selected == null) return null;
+        choice = await host.ui.prompt('File name', {title: 'Save TextCraft document', value: name, confirmLabel: 'Save', signal});
+      } finally {
+        resumeEditor();
+      }
       if (choice == null) return null;
       check();
       let filename = choice.trim();
@@ -210,7 +229,10 @@ export function mount(host) {
     inspect: () => ({path: binding?.path ?? null, dirty}),
     async requestClose() {
       await writes;
-      return !dirty || host.ui.confirm('Discard unsaved changes to TextCraft documents?', {confirmLabel: 'Discard', signal});
+      if (!dirty) return true;
+      const discard = await host.ui.confirm('Discard unsaved changes to TextCraft documents?', {confirmLabel: 'Discard', signal});
+      if (!discard) resumeEditor();
+      return discard;
     },
     dispose() {
       controller.abort();
