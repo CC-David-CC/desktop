@@ -109,3 +109,21 @@ test('switching accounts drops settings from a pending refresh and Anon stays lo
   assert.deepEqual(state.pins(0), ['files', 'weather']);
   assert.equal(account.writes(), 0);
 });
+
+test('a fresh workspace avoids a missing-file request while a deferred large file stays protected', async () => {
+  const account = fixture();
+  const state = createPanelPins(() => {});
+  state.reset(account.context);
+  account.files.versions = async paths => {
+    assert.deepEqual(paths, [settingsPath]);
+    return [null];
+  };
+  account.files.list = async () => ({entries: []});
+  account.files.version = async () => assert.fail('absent settings should not need a version request');
+  await state.refresh();
+  assert.deepEqual(state.pins(0), ['files']);
+  account.files.list = async () => ({entries: [{name: settingsPath}]});
+  account.files.version = async () => ({bytes: 33554433, sha256: '0'.repeat(64)});
+  await assert.rejects(state.refresh(), /too large/);
+  assert.equal(account.writes(), 0);
+});
