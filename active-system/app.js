@@ -308,8 +308,9 @@ const isAccountApp=app=>typeof app==='string'&&app.startsWith('user-app:');
 const accountApp=app=>accountApplications().find(entry=>entry.id===app);
 const availableApplication=app=>!isAccountApp(app)||!!accountApp(app);
 const accountWindow=w=>(!w.ownerSub||w.ownerSub===workspaceOwner())&&(!isAccountApp(w.app)||!!accountApp(w.app));
-function feedback(text) {
+function feedback(text, dismissOnMenu = false) {
   clearTimeout(feedbackTimer);const status=$('#feedback');status.textContent=text;
+  status.toggleAttribute('data-dismiss-on-menu',dismissOnMenu===true);
   if(text)feedbackTimer=setTimeout(()=>{status.textContent='';feedbackTimer=null;},4000);
 }
 function icon(key, direct = false) {
@@ -814,6 +815,7 @@ class Desktop {
     const c=this.config,p=make('div','panel');
     const apps=button('Applications',()=>{
       const open=this.menu;
+      if(!open && $('#feedback').hasAttribute('data-dismiss-on-menu'))feedback('');
       this.closePopups();
       if(open)return;
       this.menu=true;
@@ -1749,7 +1751,7 @@ async function changeAccount(mode,username='',password='',stillWanted=()=>true,o
     if(mode==='register'&&identityConfig?.codiCoin?.signupAmount){
       const amount=new Intl.NumberFormat().format(BigInt(identityConfig.codiCoin.signupAmount));
       feedback('Your starting balance is '+amount+' CC.'+verified);
-    }else feedback(mode==='anonymous'?'Signed out. Continuing as Anon.':'Signed in as '+next.displayName+'.'+verified);
+    }else feedback(mode==='anonymous'?'Signed out. Continuing as Anon.':'Signed in as '+next.displayName+'.'+verified,mode==='signin' && !verified);
   }finally{
     thawGuest?.();
     if(transferringWorkspace)transferringWorkspace.transferring=false;
