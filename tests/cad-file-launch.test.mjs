@@ -49,7 +49,7 @@ for (const kind of ['anonymous', 'registered']) {
   }
 }
 
-const checkpointEditors = [['pocket-golf', 'Pocket Golf'], ['memory-garden', 'Memory Garden'], ['gravity-pinball', 'Gravity Pinball'], ['kinetic-relay', 'Kinetic Relay'], ['lantern-leap', 'Lantern Leap'], ['garden-defense', 'Garden Defense']];
+const checkpointEditors = [['pocket-golf', 'Pocket Golf'], ['memory-garden', 'Memory Garden'], ['gravity-pinball', 'Gravity Pinball'], ['kinetic-relay', 'Kinetic Relay'], ['lantern-leap', 'Lantern Leap'], ['garden-defense', 'Garden Defense'], ['sky-courier', 'Sky Courier'], ['pocket-rally', 'Pocket Rally']];
 const checkpointCases = checkpointEditors.flatMap(([app, title]) =>
   ['anonymous', 'registered'].map(kind => ({app, title, kind})));
 for (const {app, title, kind} of checkpointCases) {

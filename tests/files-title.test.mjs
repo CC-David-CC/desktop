@@ -115,7 +115,7 @@ test('Falling Blocks reflects a saved game and resets its caption on New game',(
   assert.equal(win['aria-label'],'Falling Blocks');
 });
 
-for (const [id, name] of [['lantern-leap','Lantern Leap'], ['garden-defense','Garden Defense'], ['gravity-pinball','Gravity Pinball'], ['kinetic-relay','Kinetic Relay']]) {
+for (const [id, name] of [['lantern-leap','Lantern Leap'], ['garden-defense','Garden Defense'], ['gravity-pinball','Gravity Pinball'], ['kinetic-relay','Kinetic Relay'], ['sky-courier','Sky Courier'], ['pocket-rally','Pocket Rally']]) {
   test(name+' updates saved file captions and hides them after account changes',()=>{
     const {view,w,win,caption}=fixture();
     w.app=id;
