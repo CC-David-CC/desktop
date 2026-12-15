@@ -4,10 +4,10 @@ import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
 
 const source = await readFile(new URL('../active-system/app.js', import.meta.url), 'utf8');
-const start = source.indexOf('  launch(app,title,recordContext) {');
-const end = source.indexOf('\n  showTasks(', start);
+const start = source.indexOf('class Desktop {');
+const end = source.indexOf('\n}\n', start) + 2;
 assert.ok(start >= 0 && end > start);
-const launch = new vm.Script('({' + source.slice(start,end) + '}).launch');
+const launch = new vm.Script('(' + source.slice(start,end) + ').prototype.launch');
 
 function desktop(subject) {
   const messages = [];

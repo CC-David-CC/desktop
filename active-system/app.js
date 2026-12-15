@@ -786,9 +786,20 @@ class Desktop {
     const keepMenu=!this.phoneApp&&!!this.menu&&wasMobile===this.mobile&&!!this.root.querySelector('.menu-pane');
     if(this.phoneApp&&this.menu)this.closePopups();
     const fileGateway=typeof serverFilesAvailable==='function'&&serverFilesAvailable();
-    if($('.window-layout-popup',this.root))this.closePopups();
+    let layoutPopup=$('.window-layout-popup',this.root);
+    if(layoutPopup&&(this.singleApp||wasMobile!==this.mobile||!visible.some(w=>w.id===Number(layoutPopup.dataset.windowId)))){
+      this.closePopups();
+      layoutPopup=null;
+    }
+    const switcher=$('.window-switcher',this.root);
+    const keepSwitcher=switcher&&!this.phoneApp&&wasMobile===this.mobile&&switcher.stillApplies();
     // Keep app DOM, drafts and cursor positions while rebuilding desktop chrome.
-    for(const child of [...this.root.children])if(!child.matches('.window')&&!(keepMenu&&child.matches('.menu-pane,.popup-backdrop')))child.remove();
+    for(const child of [...this.root.children]){
+      if(child.matches('.window')||keepMenu&&child.matches('.menu-pane,.popup-backdrop'))continue;
+      if(child===layoutPopup||keepSwitcher&&child===switcher)continue;
+      if((layoutPopup||keepSwitcher)&&child.matches('.popup-backdrop'))continue;
+      child.remove();
+    }
     for(const win of this.root.querySelectorAll('.window'))if(!this.windows.some(w=>w.id===Number(win.dataset.window)&&accountWindow(w))){disposePublicAppView(win);win.remove();}
     this.root.classList.toggle('hitboxes',hitboxes);
     this.root.classList.toggle('panel-labels-bold',c.panelLabelsBold);
@@ -812,6 +823,7 @@ class Desktop {
       const roll=win.querySelector('.window-controls button');roll.setAttribute('aria-label',w.rolled?'Unroll':'Roll up');roll.title=w.rolled?'Unroll':'Roll up';
       roll.querySelector('path').setAttribute('d',w.rolled?'M5 9 L12 16 L19 9':'M5 16 L12 9 L19 16');
     }
+    if(layoutPopup&&!layoutPopup.layoutAnchor.isConnected)this.closePopups();
     this.scale();
     if(this.menu&&!keepMenu)this.showMenu(this.applicationItems(),0,0,0);
     this.saveLayout();
@@ -1095,8 +1107,19 @@ class Desktop {
     if(['moodle','open-webui','ai-chat','account-management','webos-chat','remote-desktop','turnover','town-clerk','mailcraft','ledger','gpu-text','image-studio'].includes(app))w.ownerSub=signedInSubject();
     this.windows.push(w);this.active=w.id;this.closePopups();this.render();return w;
   }
+  cancelPendingAppFocus(){
+    const active=this.windows.find(w=>w.id===this.active);
+    if(active)active.focusWhenReady=false;
+  }
   showTasks(app,windows,anchor) {
-    const popup=make('div','task-popup popup');
+    this.cancelPendingAppFocus();
+    const popup=make('div','task-popup window-switcher popup');
+    const workspace=this.current;
+    popup.stillApplies=()=>{
+      if(this.current!==workspace)return false;
+      const current=this.windows.filter(w=>w.app===app&&w.workspace===workspace&&accountWindow(w));
+      return current.length===windows.length&&current.every((w,i)=>w===windows[i]);
+    };
     popup.style.top=this.localTop(anchor)+'px';popup.style.left=this.localLeft(anchor)+'px';
     const name=accountApp(app)?.name||applicationDisplayNames[app]?.[1]||desktopMenu.find(entry=>({'Microduck':'microduck','Falling Blocks (preview)':'falling-blocks','Owl Companion (preview)':'owl-companion','Physics Playground (preview)':'physics-playground','Snake Garden (preview)':'snake-garden','Clockwork Room (preview)':'clockwork-room','Chess Study (preview)':'chess-study','Solitaire (preview)':'solitaire','Sky Courier (preview)':'sky-courier','Marble Works (preview)':'marble-works','Stack & Balance (preview)':'stack-balance','Crystal Defense (preview)':'crystal-defense','Drone Circuit (preview)':'drone-circuit','Reactive Control Desk (preview)':'reactive-control-desk','Story Cards (preview)':'story-cards','Expression Puppet (preview)':'expression-puppet','Rhythm Garden (preview)':'rhythm-garden','Lantern Leap (preview)':'lantern-leap','Garden Defense (preview)':'garden-defense','Pocket Rally (preview)':'pocket-rally','Sling Targets (preview)':'sling-targets','Gravity Pinball (preview)':'gravity-pinball','Kinetic Relay (preview)':'kinetic-relay','Tabletop Bot Arena (preview)':'tabletop-bot-arena','Pocket Golf (preview)':'pocket-golf','Target Garden (preview)':'target-garden','Orbital Courier (preview)':'orbital-courier','Clockwork Quest (preview)':'clockwork-quest','Memory Garden (preview)':'memory-garden','Browser (in development)':'browser','Terminal':'terminal','Files':'files','Text Editor':'text','Document Editor':'document-editor','Spreadsheet':'spreadsheet','Data Explorer (Perspective)':'data-explorer','Audio Editor':'audio-editor','G-code Preview':'gcode-preview','Excalidraw':'excalidraw','SVG-edit':'svg-editor','diagrams.net':'diagrams-net','Python Notebook — Browser':'notebook','Arduino Simulator':'arduino-simulator','Pico Simulator':'pico-simulator','Circuit Simulator':'circuitjs','jSketcher':'jsketcher','Electronics Design':'electronics-design','Digital Logic':'digital-logic','Embroidery Studio':'embroidery-studio','Stitch Converter':'stitch-converter','Replicad':'replicad','Kiri:Moto':'kiri-moto','Mesh:Tool':'mesh-tool','PDF Viewer':'pdf-viewer','Image Editor':'image-editor','Calculator':'calculator','Help':'help'}[entry.name])===app)?.name||app;
     popup.append(textButton('New '+name+' window',()=>this.launch(app),'new-window'));
@@ -1322,9 +1345,13 @@ class Desktop {
     const wasOpen=anchor.getAttribute('aria-expanded')==='true';
     this.closePopups();
     if(wasOpen||anchor.hidden)return;
+    this.cancelPendingAppFocus();
+    w.focusWhenReady=false;
     const popup=make('div','task-popup window-layout-popup popup');
     popup.setAttribute('role','group');
     popup.setAttribute('aria-label','Window layout');
+    popup.dataset.windowId=String(w.id);
+    popup.layoutAnchor=anchor;
     popup.addEventListener('focusout',event=>{
       const next=event.relatedTarget;
       if(next&&popup.isConnected&&!popup.contains(next)&&next!==anchor)this.closePopups();

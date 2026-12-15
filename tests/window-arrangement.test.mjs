@@ -69,3 +69,14 @@ test('resizing can move a window away from its tile and constrains its size to t
   view.resizeWindow(left, 3000, 1000);
   assert.deepEqual(windowRect(left), {x: 0, y: 0, w: 1294, h: 768});
 });
+
+test('an explicit window action cancels only the current app’s pending launch focus', () => {
+  const view = desktop();
+  const calculator = {id: 11, focusWhenReady: true};
+  const editor = {id: 12, focusWhenReady: true};
+  view.windows = [calculator, editor];
+  view.active = calculator.id;
+  view.cancelPendingAppFocus();
+  assert.equal(calculator.focusWhenReady, false);
+  assert.equal(editor.focusWhenReady, true);
+});
