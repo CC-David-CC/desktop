@@ -56,6 +56,13 @@ let desktopAgentOperations = null;
 const sessionAccounts=new WeakMap();
 const viewerProfile=window.CODI_VIEWER_PROFILE;
 let pendingWebUI = new URL(location.href).searchParams.get('open')==='open-webui';
+function clearLinkedWebUI(){
+  pendingWebUI=false;
+  const link=new URL(location.href);
+  if(link.searchParams.get('open')!=='open-webui')return;
+  link.searchParams.delete('open');
+  history.replaceState(history.state,'',link);
+}
 function launchLinkedWebUI(){
   if(!pendingWebUI || !enabledApp('open-webui'))return;
   const desktop=surfaces.get('Desktop');
@@ -68,10 +75,7 @@ function launchLinkedWebUI(){
     if(heading)heading.textContent='Sign in to use Open WebUI';
     return;
   }
-  pendingWebUI=false;
-  const link=new URL(location.href);
-  link.searchParams.delete('open');
-  history.replaceState(history.state,'',link);
+  clearLinkedWebUI();
   const win=desktop.windows.find(w=>w.app==='open-webui' && w.ownerSub===signedInSubject());
   if(win)desktop.activateWindow(win);
   else desktop.launch('open-webui');
@@ -744,6 +748,8 @@ class Desktop {
     }
   }
   closePopups(){
+    // A successful sign-in installs the account before dismissing its form.
+    if(pendingWebUI && !signedInSubject() && this.root.querySelector('.account-popup form'))clearLinkedWebUI();
     this.menu=null;this.menuPath=[];
     this.root.querySelectorAll('.popup,.popup-backdrop').forEach(n=>n.remove());
     $('.app-menu-button',this.root)?.setAttribute('aria-expanded','false');

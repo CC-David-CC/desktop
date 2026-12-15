@@ -36,3 +36,40 @@ for (const [id,name] of Object.entries({'open-webui':'Open WebUI','ai-chat':'AI 
     assert.deepEqual(desk.messages, []);
   });
 }
+
+function linkedDesktop() {
+  const start = source.indexOf('let pendingWebUI =');
+  const end = source.indexOf('const previewApps=',start);
+  const close = source.indexOf('  closePopups(){');
+  const next = source.indexOf('  popupBackdrop()',close);
+  assert.ok(start >= 0 && end > start && close >= 0 && next > close);
+  let owner = null;
+  const attempts = [];
+  const location = {href:'https://example.org/?via=test&open=open-webui#desktop'};
+  const desktop = {windows:[], launch: id => attempts.push(id),
+    root:{querySelector:()=>({}),querySelectorAll:()=>[]}};
+  const context = {URL, location, history:{replaceState:(_state,_title,url)=>location.href=url.href},
+    signedInSubject:()=>owner,enabledApp:()=>true,surfaces:new Map([['Desktop',desktop]]),$:()=>null};
+  const app = vm.runInNewContext(source.slice(start,end) +
+    '\n({launchLinkedWebUI,' + source.slice(close,next) + '})', context);
+  return {attempts, location, close:()=>app.closePopups.call(desktop),
+    login:()=>{owner='tester';}, launch:()=>app.launchLinkedWebUI()};
+}
+
+test('dismissing the prompt consumes the link before a later sign-in', () => {
+  const d=linkedDesktop();
+  d.close();
+  assert.equal(d.location.href, 'https://example.org/?via=test#desktop');
+  d.login();
+  d.launch();
+  assert.deepEqual(d.attempts, []);
+});
+test('completing sign-in honors the link once and preserves the rest of the URL', () => {
+  const d=linkedDesktop();
+  d.login();
+  d.close();
+  d.launch();
+  d.launch();
+  assert.deepEqual(d.attempts, ['open-webui']);
+  assert.equal(d.location.href, 'https://example.org/?via=test#desktop');
+});
