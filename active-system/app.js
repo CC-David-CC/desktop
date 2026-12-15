@@ -65,7 +65,7 @@ function launchLinkedWebUI(){
     if(!button)return;
     desktop.showAccountForm('signin',button);
     const heading=desktop.root.querySelector('.account-popup h3');
-    if(heading)heading.textContent='Sign in to WebOS to open Open WebUI';
+    if(heading)heading.textContent='Sign in to use Open WebUI';
     return;
   }
   pendingWebUI=false;
@@ -1170,6 +1170,7 @@ class Desktop {
     const actions=make('div','account-actions'),submit=make('button','',mode==='register'?'Register':'Sign in');submit.type='submit';
     const keyboard=textButton('Keyboard',()=>{setScreenKeyboardEnabled(true);username.focus({preventScroll:true});});keyboard.type='button';
     const cancel=textButton('Cancel',()=>this.closePopups());cancel.type='button';actions.append(submit,keyboard,cancel);form.append(actions);
+    for(const action of actions.children)action.style.minWidth='max-content';
     form.addEventListener('submit',async event=>{
       event.preventDefault();if(accountTransition)return;error.textContent='';
       const length=Array.from(password.value).length,maximum=mode==='register'?32:128;if(length<4||length>maximum||/[\u0000-\u001f\u007f-\u009f\p{Cs}]/u.test(password.value)){error.textContent='Password must be 4–'+maximum+' characters without control characters.';return;}
