@@ -91,3 +91,11 @@ Files saved as a guest live in this tab. Before choosing End session, download a
 Signing in with a guest file that would replace an existing name opens **Review duplicate names**. Check the proposed destinations before choosing **Keep both**. Cancel leaves the guest workspace open. Copies preserve extensions and avoid reserved names. A renamed copy does not update links inside other documents. If a connection fails during transfer, some files may already be in the account. Keep the tab open and sign in to that same account to resume.
 
 In local Chromium trials on December 13, 2026, the Intel UHD 620 and SwiftShader both passed cancel, recovery, duplicate review, and fresh sign-in checks. We compared downloaded bytes for both versions. Tests used 390 and 1366 CSS pixels on both renderers plus 820 on software. Touch was emulated. Native mobile browser shutdown and screen readers still need testing.
+
+## Shared name and save prompts
+
+Clicking the confirmation button, tapping it and pressing Enter all submit the same form. The form validates the field before closing. Escape, Cancel and closing the owning window must leave the file unchanged.
+
+Run `python3 tests/desktop-prompt.py` with Python Playwright and Chromium installed. Set `CHROMIUM` to the browser executable to use an existing installation. This isolated test covers focus, validation, one submission per confirmation and cancellation on abort.
+
+In the WebOS browser preview, FontCraft project save, Save As and PNG export each wrote one revision. Invalid names and canceled prompts wrote none. Chromium on Linux passed with NVIDIA RTX PRO 6000 graphics and SwiftShader software rendering at 390, 820 and 1366 CSS pixels. Touch input was emulated. Physical devices and other browsers remain unverified.
