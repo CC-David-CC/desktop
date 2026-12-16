@@ -681,6 +681,9 @@ function visibleMenuEntries(entries, signedIn) {
 }
 function applicationName(app,fallback=app){return applicationDisplayNames[app]?.[1]||fallback;}
 function displayedWindowTitle(w){
+  if(w.previousGuestRevision&&w.previousGuestRevision===w.launchContext?.acceptedRevision){
+    return 'Previous version — '+w.title;
+  }
   if((w.app==='weather'||w.app==='weather-maps')&&w.placeLabel)return w.placeLabel+' — '+applicationName(w.app);
   if(w.app==='files' && w.filesFolder)return w.filesFolder+' — '+applicationName('files','Files');
   if(w.catalogTitle)return w.catalogTitle+' — '+applicationName(w.app,accountDocumentNames[w.app]);
@@ -1060,20 +1063,44 @@ class Desktop {
     this.workspaceFocus??=new Map();if(this.active!==null)this.workspaceFocus.set(this.current,this.active);
     w.minimized=false;this.current=w.workspace;this.active=w.id;this.workspaceFocus.set(w.workspace,w.id);this.closePopups();this.render();
   }
+  markPreviousGuestFiles(app,selection){
+    for(const w of this.windows){
+      const bound=w.launchContext;
+      if(w.app!==app||w.ownerSub!==selection.owner||bound?.path!==selection.path||!bound.acceptedRevision||
+        bound.acceptedRevision===selection.acceptedRevision)continue;
+      // Save As and a fresh binding automatically retire this label.
+      w.previousGuestRevision=bound.acceptedRevision;
+      const win=this.root?.querySelector('[data-window="'+w.id+'"]');
+      if(win){
+        const title=displayedWindowTitle(w);
+        win.querySelector('.caption-text').textContent=title;
+        win.setAttribute('aria-label',title);
+      }
+    }
+  }
   open(app,context){
     const keys=context&&Object.keys(context).sort().join(',');
     const checkpointApp=['pocket-golf','memory-garden','gravity-pinball','kinetic-relay','lantern-leap','garden-defense','sky-courier','pocket-rally','sling-targets','stack-balance','physics-playground','tabletop-bot-arena'].includes(app);
     const revisionApp=['calculator','jsketcher','notebook','image-editor','svg-editor','excalidraw','diagrams-net','replicad','embroidery-studio','stitch-converter','arduino-simulator','pico-simulator','digital-logic','analog-workbench','circuitjs','electronics-design','kiri-moto','mesh-tool','document-editor','spreadsheet','data-explorer','pdf-viewer','gcode-preview'].includes(app)||checkpointApp;
     const temporaryFile=revisionApp&&context?.storage==='temporary'&&currentSession?.public.kind==='anonymous';
-    const hasSelectedRevision=revisionApp&&(context?.storage==='mirror'||temporaryFile)&&keys==='owner,path,sha256,storage,version'&&typeof context.sha256==='string'&&/^[a-f0-9]{64}$/.test(context.sha256);
+    const pinnedOfficeFile=temporaryFile&&(app==='document-editor'||app==='spreadsheet')&&
+      keys==='acceptedRevision,owner,path,sha256,storage,version'&&context.acceptedRevision!=null;
+    const hasSelectedRevision=revisionApp&&(context?.storage==='mirror'||temporaryFile)&&
+      (keys==='owner,path,sha256,storage,version'||pinnedOfficeFile)&&typeof context.sha256==='string'&&/^[a-f0-9]{64}$/.test(context.sha256);
     if(!['calculator','microduck','text','image-editor','document-editor','pdf-viewer','spreadsheet','data-explorer','audio-editor','gcode-preview','mesh-tool','kiri-moto','excalidraw','svg-editor','replicad','digital-logic','analog-workbench','circuitjs','jsketcher','electronics-design','arduino-simulator','pico-simulator','stitch-converter','embroidery-studio','diagrams-net','notebook','falling-blocks','owl-companion','physics-playground','snake-garden','clockwork-room','chess-study','solitaire','sky-courier','marble-works','stack-balance','crystal-defense','drone-circuit','reactive-control-desk','story-cards','expression-puppet','rhythm-garden','lantern-leap','garden-defense','pocket-rally','sling-targets','gravity-pinball','kinetic-relay','tabletop-bot-arena','pocket-golf','target-garden','orbital-courier','clockwork-quest','memory-garden'].includes(app)||!context||(keys!=='owner,path,storage,version'&&!hasSelectedRevision)||context.version!==1||(app==='calculator'&&!hasSelectedRevision)||(context.storage!=='mirror'&&!(temporaryFile&&hasSelectedRevision)&&!(context.storage==='guest'&&app==='text'))||typeof context.path!=='string'||context.path.length>2048||typeof context.owner!=='string')throw Error('Unsupported document launch context');
     const fileOwner=temporaryFile?workspaceOwner():signedInSubject();
     if(!fileOwner||context.owner!==fileOwner)throw Error('The selected file belongs to a different session.');
     if(revisionApp&&(!context.path.startsWith('/')||context.path.slice(1).split('/').some(part=>!part||part==='.'||part==='..'||/[\\\0]/.test(part))))throw Error('Invalid project path.');
-    const launchContext=Object.freeze({version:1,storage:context.storage,path:context.path,owner:context.owner,...(hasSelectedRevision?{sha256:context.sha256}:{})});
-    const matchesCheckpoint = w => !checkpointApp || !hasSelectedRevision ||
-      (w.launchContext?.storage === context.storage && w.launchContext?.sha256 === context.sha256);
-    const found=this.windows.find(w=>w.app===app&&w.ownerSub===context.owner&&matchesCheckpoint(w)&&(w.spreadsheet?.path||w.documentEditor?.path||w.editor?.path||w.audioEditor?.path||w.replicad?.path||w.logic?.path||w.jsketcher?.path||w.analogWorkbench?.path||w.circuitjs?.path||w.electronicsDesign?.path||w.arduinoSimulator?.path||w.picoSimulator?.path||w.stitchConverter?.path||w.embroideryStudio?.path||w.launchContext?.path)===context.path);
+    const launchContext=Object.freeze({version:1,storage:context.storage,path:context.path,owner:context.owner,
+      ...(hasSelectedRevision?{sha256:context.sha256}:{}),...(pinnedOfficeFile?accountRevision(context):{})});
+    if(pinnedOfficeFile)this.markPreviousGuestFiles(app,launchContext);
+    const matchesSelection = w => {
+      if(!pinnedOfficeFile&&(!checkpointApp||!hasSelectedRevision))return true;
+      const bound=w.launchContext;
+      return bound?.storage===launchContext.storage&&bound.sha256===launchContext.sha256&&
+        (!pinnedOfficeFile||bound.acceptedRevision===launchContext.acceptedRevision);
+    };
+    const found=this.windows.find(w=>w.app===app&&w.ownerSub===context.owner&&matchesSelection(w)&&(w.spreadsheet?.path||w.documentEditor?.path||w.editor?.path||w.audioEditor?.path||w.replicad?.path||w.logic?.path||w.jsketcher?.path||w.analogWorkbench?.path||w.circuitjs?.path||w.electronicsDesign?.path||w.arduinoSimulator?.path||w.picoSimulator?.path||w.stitchConverter?.path||w.embroideryStudio?.path||w.launchContext?.path)===context.path);
     if(found){this.activateWindow(found);return found;}
     const title=app==='calculator'?'Calculator':app==='microduck'?'Microduck':app==='falling-blocks'?'Falling Blocks':app==='owl-companion'?'Owl Companion':app==='physics-playground'?'Physics Playground':app==='snake-garden'?'Snake Garden':app==='clockwork-room'?'Clockwork Room':app==='chess-study'?'Chess Study':app==='solitaire'?'Solitaire':app==='sky-courier'?'Sky Courier':app==='marble-works'?'Marble Works':app==='stack-balance'?'Stack & Balance':app==='crystal-defense'?'Crystal Defense':app==='drone-circuit'?'Drone Circuit':app==='reactive-control-desk'?'Reactive Control Desk':app==='story-cards'?'Story Cards':app==='expression-puppet'?'Expression Puppet':app==='rhythm-garden'?'Rhythm Garden':app==='lantern-leap'?'Lantern Leap':app==='garden-defense'?'Garden Defense':app==='pocket-rally'?'Pocket Rally':app==='sling-targets'?'Sling Targets':app==='gravity-pinball'?'Gravity Pinball':app==='kinetic-relay'?'Kinetic Relay':app==='tabletop-bot-arena'?'Tabletop Bot Arena':app==='pocket-golf'?'Pocket Golf':app==='target-garden'?'Target Garden':app==='orbital-courier'?'Orbital Courier':app==='clockwork-quest'?'Clockwork Quest':app==='memory-garden'?'Memory Garden':app==='text'?'Text Editor':app==='document-editor'?'Document Editor':app==='pdf-viewer'?'PDF Viewer':app==='spreadsheet'?'Spreadsheet':app==='data-explorer'?'Data Explorer':app==='audio-editor'?'Audio Editor':app==='gcode-preview'?'G-code Preview':app==='mesh-tool'?'Mesh:Tool':app==='excalidraw'?'Excalidraw':app==='svg-editor'?'SVG-edit':app==='replicad'?'Replicad':app==='digital-logic'?'Digital Logic':app==='jsketcher'?'jSketcher':app==='analog-workbench'?'Analog Workbench':app==='circuitjs'?'Circuit Simulator':app==='electronics-design'?'Electronics Design':app==='arduino-simulator'?'Arduino Simulator':app==='pico-simulator'?'Pico Simulator':app==='stitch-converter'?'Stitch Converter':app==='embroidery-studio'?'Embroidery Studio':app==='diagrams-net'?'diagrams.net':app==='notebook'?'Python Notebook':'Image Editor';
     const w=this.launch(app,context.path.split('/').pop()+' — '+title);
@@ -1110,8 +1137,10 @@ class Desktop {
   activateTextFile(resource){return this.activateAccountFile(resource,'text');}
   accountFileLocation(resource,app=null,exclude=null){
     if(!workspaceOwner()||resource.owner!==workspaceOwner()||typeof resource.path!=='string'||resource.path.length>2048||resource.path.startsWith('/')||resource.path.endsWith('/')||resource.path.split('/').some(p=>!p||p==='.'||p==='..'||/[\0\\]/.test(p)))throw Error('Current canonical account file required.');
+    const pinnedWord=app==='wordcraft'&&!signedInSubject()&&resource.acceptedRevision!=null;
     for(const desktop of new Set([this,...surfaces.values()])){
-      const w=desktop.windows.find(w=>w!==exclude&&Object.hasOwn(accountDocumentNames,w.app)&&(!app||w.app===app)&&w.ownerSub===resource.owner&&w.launchContext?.storage==='account'&&w.launchContext.owner===resource.owner&&w.launchContext.path===resource.path);
+      const w=desktop.windows.find(w=>w!==exclude&&Object.hasOwn(accountDocumentNames,w.app)&&(!app||w.app===app)&&w.ownerSub===resource.owner&&w.launchContext?.storage==='account'&&w.launchContext.owner===resource.owner&&w.launchContext.path===resource.path&&
+        (!pinnedWord||(w.launchContext.sha256===resource.sha256&&w.launchContext.acceptedRevision===resource.acceptedRevision)));
       if(w)return {desktop,w};
     }
     return null;
@@ -1212,10 +1241,15 @@ class Desktop {
   }
   openAccountFile(app,resource,{matchAppOnly=false,beside,source}={}){
     if(!Object.hasOwn(accountDocumentNames,app)||!enabledApp(app)||!workspaceOwner()||resource.owner!==workspaceOwner()||typeof resource.path!=='string'||resource.path.startsWith('/')||resource.path.split('/').some(p=>!p||p==='.'||p==='..')||!/^[0-9a-f]{64}$/.test(resource.sha256))throw Error('An exact account file is required.');
-    const existing=this.activateAccountFile(resource,matchAppOnly?app:null);if(existing)return existing;
+    const revision=accountRevision(resource);
+    const pinnedWord=app==='wordcraft'&&!signedInSubject()&&revision.acceptedRevision;
+    if(pinnedWord){
+      for(const desktop of new Set([this,...surfaces.values()]))desktop.markPreviousGuestFiles(app,resource);
+    }
+    const existing=this.activateAccountFile(resource,matchAppOnly||pinnedWord?app:null);if(existing)return existing;
     const w=this.launch(app,resource.path.split('/').pop()+' — '+accountDocumentNames[app],undefined,beside,source);
     if(!w)throw Error('Window changed before opening.');
-    w.launchContext=Object.freeze({version:1,storage:'account',path:resource.path,sha256:resource.sha256,...accountRevision(resource),owner:resource.owner});w.ownerSub=resource.owner;this.saveLayout();return w;
+    w.launchContext=Object.freeze({version:1,storage:'account',path:resource.path,sha256:resource.sha256,...revision,owner:resource.owner});w.ownerSub=resource.owner;this.saveLayout();return w;
   }
   openPdfPreview(owner,bytes,name){
     if(!owner||owner!==workspaceOwner()||!enabledApp('pdf-viewer')||!(bytes instanceof Uint8Array)||bytes.length<1||bytes.length>128*1024*1024)throw Error('Cannot open this PDF preview.');

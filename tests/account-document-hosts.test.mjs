@@ -12,10 +12,10 @@ const editors={text:'Text Editor',wordcraft:'WordCraft',pdfcraft:'PdfCraft',grid
   photocraft:'PhotoCraft',vectorcraft:'VectorCraft',figcraft:'FigCraft',anicraft:'AniCraft',lightcraft:'LightCraft',
   designcraft:'DesignCraft',soundcraft:'SoundCraft',filmcraft:'FilmCraft',effectcraft:'EffectCraft',cadcraft:'CADCraft',texturecraft:'TextureCraft',materialcraft:'MaterialCraft',sketchcraft:'SketchCraft',solidcraft:'SolidCraft',pcbcraft:'PCBCraft',fieldcraft:'FieldCraft'};
 const sha='a'.repeat(64),draft='12345678-1234-1234-1234-123456789abc';
-function fixture() {
+function fixture(guest=false) {
   let owner='account-A';const storage=new Map(),surfaces=new Map();
   const context=vm.createContext({console,location:{origin:'https://webos.test'},identityConfig:null,surfaces,
-    signedInSubject:()=>owner,workspaceOwner:()=>owner,accountWindow:w=>!w.ownerSub||w.ownerSub===owner,isAccountApp:()=>false,
+    signedInSubject:()=>guest?null:owner,workspaceOwner:()=>owner,accountWindow:w=>!w.ownerSub||w.ownerSub===owner,isAccountApp:()=>false,
     enabledApp:()=>true,applicationDisplayNames:{},windowRect:w=>({x:w.x,y:w.y,w:w.w,h:w.h}),
     localStorage:{getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)},
     feedback:message=>{throw Error(message);}});
@@ -28,6 +28,27 @@ function fixture() {
   }
   return {desktop,storage,setOwner:value=>{owner=value;}};
 }
+
+test('WordCraft guest activation checks both revision and bytes across desktops',()=>{
+  const f=fixture(true),first=f.desktop(),other=f.desktop();
+  const selected={path:'Morning.docx',owner:'account-A',sha256:sha,acceptedRevision:draft+'.1'};
+  const original=first.openAccountFile('wordcraft',selected);
+  assert.equal(other.openAccountFile('wordcraft',selected),original);
+  original.minimized=true;
+  const next={...selected,acceptedRevision:draft+'.2'};
+  const current=other.openAccountFile('wordcraft',next);
+  assert.notEqual(current,original);
+  assert.equal(original.previousGuestRevision,selected.acceptedRevision);
+  const title=vm.runInNewContext(captionHelpers+';displayedWindowTitle',{applicationDisplayNames:{}});
+  assert.match(title(original),/^Previous version/);
+  assert.doesNotMatch(title(current),/^Previous version/);
+  assert.doesNotMatch(title({...original,launchContext:{...next,path:'Recovered.docx'}}),/^Previous version/);
+  assert.equal(original.minimized,true);
+  assert.equal(first.openAccountFile('wordcraft',next),current);
+  assert.notEqual(first.openAccountFile('wordcraft',{...selected,sha256:'c'.repeat(64)}),original);
+  assert.equal(original.launchContext.acceptedRevision,selected.acceptedRevision);
+  assert.equal(f.storage.size,0);
+});
 
 test('Account document windows restore exact account resource, draft and geometry',()=>{
   const f=fixture(),d=f.desktop();

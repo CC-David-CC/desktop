@@ -11,7 +11,8 @@ function fixture(kind) {
   const owner = kind === 'anonymous' ? 'tab-a' : 'account-a';
   const globals = {currentSession: {public: {kind}}, workspaceOwner: () => owner,
     signedInSubject: () => kind === 'anonymous' ? null : owner};
-  const desktop = Object.create(vm.runInNewContext('(' + source.slice(start, end) + ')', globals).prototype);
+  const helper=source.slice(source.indexOf('function accountRevision('),source.indexOf('const reference ='));
+  const desktop = Object.create(vm.runInNewContext(helper+'(' + source.slice(start, end) + ')', globals).prototype);
   desktop.windows = [];
   desktop.render = () => {};
   desktop.activateWindow = () => {};
@@ -19,6 +20,37 @@ function fixture(kind) {
     const w = {app, title}; desktop.windows.push(w); return w;
   };
   return {desktop, owner};
+}
+
+for(const [app,suffix,state] of [['document-editor','codidoc','documentEditor'],['spreadsheet','codisheet','spreadsheet']]){
+  test(app+' isolates a replacement from an open guest draft',()=>{
+    const {desktop,owner}=fixture('anonymous');
+    const launch={version:1,owner,storage:'temporary',path:'/Morning.'+suffix,
+      sha256:'a'.repeat(64),acceptedRevision:crypto.randomUUID()+'.1'};
+    for(const extra of [{owner:'other'},{acceptedRevision:null},{acceptedRevision:''},{extra:true},
+        {acceptedRevision:'wrong'},{sha256:'123'},{path:'/../outside'}]){
+      assert.throws(()=>desktop.open(app,{...launch,...extra}));
+    }
+    assert.throws(()=>desktop.open('calculator',launch));
+    const account=fixture('registered');
+    assert.throws(()=>account.desktop.open(app,{...launch,storage:'mirror',owner:account.owner}));
+    assert.equal(desktop.windows.length,0);
+    const first=desktop.open(app,launch);
+    assert.ok(Object.isFrozen(first.launchContext));
+    assert.deepEqual({...first.launchContext},launch);
+    first[state]={path:launch.path,dirty:true};
+    assert.equal(desktop.open(app,launch),first);
+    const replacement={...launch,acceptedRevision:crypto.randomUUID()+'.1'};
+    const current=desktop.open(app,replacement);
+    assert.notEqual(first,current);
+    assert.equal(first.previousGuestRevision,launch.acceptedRevision);
+    assert.equal(current.previousGuestRevision,undefined);
+    assert.equal(desktop.open(app,replacement),current);
+    assert.notEqual(desktop.open(app,{...replacement,sha256:'b'.repeat(64)}),current);
+    assert.equal(first[state].dirty,true);
+    assert.deepEqual({...first.launchContext},launch);
+    assert.equal(desktop.windows.length,3);
+  });
 }
 
 for (const kind of ['anonymous', 'registered']) {
