@@ -1086,7 +1086,7 @@ class Desktop {
     const pinnedAudioMirror=app==='audio-editor'&&context?.storage==='mirror'&&
       keys==='mirrorVersion,owner,path,sha256,storage,version'&&typeof context.mirrorVersion==='string'&&
       /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(context.mirrorVersion);
-    const pinnedGuestFile=temporaryFile&&(app==='document-editor'||app==='spreadsheet'||app==='audio-editor'||app==='image-editor')&&
+    const pinnedGuestFile=temporaryFile&&(app==='document-editor'||app==='spreadsheet'||app==='audio-editor'||app==='image-editor'||app==='replicad')&&
       keys==='acceptedRevision,owner,path,sha256,storage,version'&&context.acceptedRevision!=null;
     const hasSelectedRevision=revisionApp&&(context?.storage==='mirror'||temporaryFile)&&
       (keys==='owner,path,sha256,storage,version'||pinnedGuestFile||pinnedAudioMirror)&&typeof context.sha256==='string'&&/^[a-f0-9]{64}$/.test(context.sha256);
@@ -1572,7 +1572,7 @@ class Desktop {
     dialog.addEventListener('cancel',event=>{event.preventDefault();finish(false);});dialog.showModal();controls.firstElementChild.focus();
   }
   bindDocumentTitle(w) {
-    if(!['pdf-viewer','spreadsheet','document-editor','image-editor','data-explorer','digital-logic','circuitjs','arduino-simulator','falling-blocks','lantern-leap','garden-defense','gravity-pinball','kinetic-relay','sky-courier','pocket-rally','sling-targets','stack-balance','physics-playground','tabletop-bot-arena'].includes(w.app))return;
+    if(!['pdf-viewer','spreadsheet','document-editor','image-editor','replicad','data-explorer','digital-logic','circuitjs','arduino-simulator','falling-blocks','lantern-leap','garden-defense','gravity-pinball','kinetic-relay','sky-courier','pocket-rally','sling-targets','stack-balance','physics-playground','tabletop-bot-arena'].includes(w.app))return;
     if(Object.getOwnPropertyDescriptor(w,'title')?.set)return;
     let title=w.title;
     // These apps set w.title after an asynchronous open or save. A full
@@ -1580,7 +1580,7 @@ class Desktop {
     Object.defineProperty(w,'title',{
       enumerable:true,configurable:true,get:()=>title,
       set:value=>{
-        if(typeof value!=='string'||value===title)return;
+        if(typeof value!=='string'||(value===title&&!w.previousGuestRevision))return;
         title=value.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g,'�');
         if(!this.windows.includes(w)||!accountWindow(w))return;
         const win=this.root.querySelector('[data-window="'+w.id+'"]');
