@@ -109,3 +109,46 @@ for (const {app, title, kind} of checkpointCases) {
     assert.equal(desktop.windows.length, 2);
   });
 }
+
+for (const kind of ['anonymous','registered']) {
+  test(kind+' audio opens only the matching window revision', () => {
+    const {desktop,owner} = fixture(kind);
+    const guest = kind === 'anonymous';
+    const selection = () => ({
+      owner, path:'/Music/test.wav', version:1, sha256:'a'.repeat(64),
+      ...(guest
+        ? {storage:'temporary',acceptedRevision:crypto.randomUUID()+'.1'}
+        : {storage:'mirror',mirrorVersion:crypto.randomUUID()})
+    });
+    const first=selection();
+    const win=desktop.open('audio-editor',first);
+    win.audioEditor={path:first.path,dirty:true};
+    assert.equal(desktop.open('audio-editor',first),win);
+    const replacement=desktop.open('audio-editor',selection());
+    assert.notEqual(replacement,win);
+    assert.equal(win.audioEditor.dirty,true);
+    const {acceptedRevision,mirrorVersion,...unpinned}=first;
+    assert.throws(()=>desktop.open('audio-editor',unpinned));
+    assert.throws(()=>desktop.open('audio-editor',{...first,owner:'another'}));
+    assert.throws(()=>desktop.open('audio-editor',{...first,storage:guest?'mirror':'temporary'}));
+    assert.throws(()=>desktop.open('audio-editor',{...first,path:'/../other.wav'}));
+    assert.equal(desktop.windows.length,2);
+  });
+}
+
+test('signed-in mirror shortcut checks the original session after stat', async () => {
+  const code=fs.readFileSync(new URL('../active-system/desktop-apps.js',import.meta.url),'utf8');
+  const start=code.indexOf('async function openMirrorAudio(');
+  const calls=[],owner='alice',path='/Audio/test.wav',desktop={open:(...args)=>calls.push(args)};
+  const item={sha256:'b'.repeat(64),version:crypto.randomUUID()};
+  let afterRead=()=>{};
+  const context={owner,valid:()=>true,files:{stat:async()=>{afterRead();return item;}}};
+  const env={currentSession:{},signedInSubject:()=>owner,mirrorFileContext:async()=>context,feedback:assert.fail};
+  const launch=vm.runInNewContext('('+code.slice(start,code.indexOf('function openMirrorDocument(',start))+')',env);
+  await launch(desktop,owner,path);
+  assert.equal(calls.length,1);
+  assert.deepEqual({...calls[0][1]}, {owner,path,version:1,storage:'mirror',sha256:item.sha256,mirrorVersion:item.version});
+  afterRead=()=>{env.currentSession={};};
+  await launch(desktop,owner,path);
+  assert.equal(calls.length,1);
+});

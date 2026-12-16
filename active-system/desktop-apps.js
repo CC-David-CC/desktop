@@ -488,7 +488,7 @@ async function guestFileContext(){
  return {owner,files,valid,path:value=>guestFiles.path(value),name:value=>guestFiles.name(value),storage:'guest'};
 }
 // One account-bound picker for desktop apps; no host-computer picker is used.
-async function pickStorageFile(loadContext,{extensions=[],signal,foldersOnly=false}={}){
+async function pickStorageFile(loadContext,{extensions=[],signal,foldersOnly=false,withRevision=false}={}){
  if(!Array.isArray(extensions)||extensions.some(x=>typeof x!=='string'||!(x.length<=32&&/^\.[a-z0-9]+(?:[-._][a-z0-9]+)*$/i.test(x))))throw Error('Invalid file filter.');
  if(signal?.aborted)return null;const context=await loadContext();if(signal?.aborted||!context.valid())return null;
  const dialog=document.createElement('dialog');dialog.className='codi-file-picker';dialog.setAttribute('aria-label',foldersOnly?'Choose folder in My files':'Choose from My files');
@@ -499,14 +499,26 @@ async function pickStorageFile(loadContext,{extensions=[],signal,foldersOnly=fal
   if(!rendered){chooseFolder.disabled=true;status.textContent='Loading…';}
   try{
    const data=await context.files.list(requested);if(closed||n!==revision||!context.valid())return;
-   const rows=data.entries.filter(x=>!x.deleted&&(!foldersOnly||x.directory));
-   const signature=JSON.stringify([requested,rows.map(x=>[x.name,x.path,x.directory,x.status==='conflict'])]);chooseFolder.disabled=false;
+   const eligible=row=>row.directory||!extensions.length||extensions.some(ext=>row.name.toLowerCase().endsWith(ext.toLowerCase()));
+   let rows=data.entries.filter(x=>!x.deleted&&(!foldersOnly||x.directory));
+   // Temporary listings have a digest only. Capture the current entry before
+   // presenting a choice and keep that exact revision on its click handler.
+   if(withRevision&&context.storage==='temporary'){
+    rows=await Promise.all(rows.map(async row=>{
+     if(row.directory||!eligible(row))return row;
+     const item=await context.files.stat(row.path).catch(()=>null);
+     return item?.version===row.version&&item?.acceptedRevision
+      ? {...row,acceptedRevision:item.acceptedRevision} : {...row,status:'conflict'};
+    }));
+    if(closed||n!==revision||!context.valid())return;
+   }
+   const signature=JSON.stringify([requested,rows.map(x=>[x.name,x.path,x.directory,x.status==='conflict',withRevision&&x.version,withRevision&&x.acceptedRevision])]);chooseFolder.disabled=false;
    if(signature!==rendered){
     const focused=list.contains(document.activeElement)?document.activeElement.getAttribute('data-picker-path'):null;
     list.replaceChildren();
     for(const row of rows){
-     const matches=row.directory||!extensions.length||extensions.some(ext=>row.name.toLowerCase().endsWith(ext.toLowerCase()));
-     const b=textButton((row.directory?'📁 ':'')+row.name,()=>{if(row.directory){dir=row.path;rendered='';list.replaceChildren();refresh();}else finish(row.path);});
+     const matches=eligible(row);
+     const b=textButton((row.directory?'📁 ':'')+row.name,()=>{if(row.directory){dir=row.path;rendered='';list.replaceChildren();refresh();}else finish(withRevision?{path:row.path,version:row.version,acceptedRevision:row.acceptedRevision}:row.path);});
      b.disabled=!matches||row.status==='conflict';b.setAttribute('aria-label',(row.directory?'Open folder ':'Choose file ')+row.name);b.setAttribute('data-picker-path',row.path);list.append(b);
     }
     rendered=signature;if(focused){const target=[...list.children].find(x=>x.getAttribute('data-picker-path')===focused&&!x.disabled);target?.focus();}
@@ -540,7 +552,24 @@ function pickAccountFile(options,loadContext=serverFileContext){
 function openMirrorEditor(desktop,owner,path){if(owner===signedInSubject())desktop.open('text',Object.freeze({version:1,storage:'mirror',path,owner}));}
 
 async function openSavedGameDocument(desktop,owner,path){let app='text';try{const c=await mirrorFileContext();if(owner!==signedInSubject()||!c.valid())return;const info=await c.files.stat(path);if(owner!==signedInSubject()||!c.valid())return;if(info.bytes<=1024*1024){const file=await c.files.read(path);if(owner!==signedInSubject()||!c.valid())return;if(file.data.byteLength<=1024*1024){const value=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(file.data));if(value?.format==='ksu.game.save'&&['falling-blocks','owl-companion','physics-playground','snake-garden','clockwork-room','chess-study','solitaire','sky-courier','marble-works','stack-balance','crystal-defense','drone-circuit','reactive-control-desk','story-cards','expression-puppet','rhythm-garden','lantern-leap','garden-defense','pocket-rally','sling-targets','gravity-pinball','kinetic-relay','tabletop-bot-arena','pocket-golf','target-garden','orbital-courier','clockwork-quest','memory-garden'].includes(value.appId))app=value.appId;}}}catch{}if(owner===signedInSubject())desktop.open(app,Object.freeze({version:1,storage:'mirror',path,owner}));}
-function openMirrorDocument(desktop,owner,path){if(owner!==signedInSubject())return;if(/\.game\.json$/i.test(path)){void openSavedGameDocument(desktop,owner,path);return;}const app=/\.brf$/i.test(path)?'microduck':/\.stitchfoundry$/i.test(path)?'embroidery-studio':/\.stitch\.svg$/i.test(path)||/\.(?:pes|dst|jef|exp|vp3|xxx)$/i.test(path)?'stitch-converter':/\.pico$/i.test(path)?'pico-simulator':/\.hex$/i.test(path)?'arduino-simulator':/\.dez$/i.test(path)?'electronics-design':/\.kiri$/i.test(path)?'kiri-moto':/\.meshproj$/i.test(path)?'mesh-tool':/\.circuit$/i.test(path)?'circuitjs':/\.logic\.json$/i.test(path)?'digital-logic':/\.codi-data\.json$/i.test(path)?'data-explorer':/(?:\.cad|\.jsketcher\.json)$/i.test(path)?'jsketcher':/\.replicad\.json$/i.test(path)?'replicad':/\.(?:ipynb|light\.py|percent\.py)$/i.test(path)?'notebook':/\.drawio$/i.test(path)?'diagrams-net':/\.svg$/i.test(path)?'svg-editor':/\.excalidraw$/i.test(path)?'excalidraw':/\.(?:stl|obj|3mf)$/i.test(path)?'mesh-tool':/\.(?:gcode|gco|nc)$/i.test(path)?'gcode-preview':/\.(?:amss|wav|mp3|m4a|ogg|opus|webm|flac)$/i.test(path)?'audio-editor':/\.(?:csv|tsv)$/i.test(path)?'data-explorer':/\.(?:codisheet|xlsx)$/i.test(path)?'spreadsheet':/\.pdf$/i.test(path)?'pdf-viewer':/\.(?:doc|codidoc)$/i.test(path)?'document-editor':/\.(?:png|jpe?g|webp)$/i.test(path)?'image-editor':'text';desktop.open(app,Object.freeze({version:1,storage:'mirror',path,owner}));}
+// Signed-in mirror actions outside Files also need a concrete local revision.
+async function openMirrorAudio(desktop,owner,path){
+ const session=currentSession;
+ const valid=()=>currentSession===session&&signedInSubject()===owner;
+ try{
+  const context=await mirrorFileContext();
+  if(!valid()||!context.valid()||context.owner!==owner)return;
+  const item=await context.files.stat(path);
+  if(!valid()||!context.valid())return;
+  if(item.status==='conflict')throw Error('Resolve the file conflict in Files first.');
+  desktop.open('audio-editor',Object.freeze({version:1,storage:'mirror',path,owner,
+   sha256:item.sha256,mirrorVersion:item.version}));
+ }catch{if(valid())feedback('Could not open the current audio file. Check Files and select it again.');}
+}
+function openMirrorDocument(desktop,owner,path){if(owner!==signedInSubject())return;if(/\.game\.json$/i.test(path)){void openSavedGameDocument(desktop,owner,path);return;}const app=/\.brf$/i.test(path)?'microduck':/\.stitchfoundry$/i.test(path)?'embroidery-studio':/\.stitch\.svg$/i.test(path)||/\.(?:pes|dst|jef|exp|vp3|xxx)$/i.test(path)?'stitch-converter':/\.pico$/i.test(path)?'pico-simulator':/\.hex$/i.test(path)?'arduino-simulator':/\.dez$/i.test(path)?'electronics-design':/\.kiri$/i.test(path)?'kiri-moto':/\.meshproj$/i.test(path)?'mesh-tool':/\.circuit$/i.test(path)?'circuitjs':/\.logic\.json$/i.test(path)?'digital-logic':/\.codi-data\.json$/i.test(path)?'data-explorer':/(?:\.cad|\.jsketcher\.json)$/i.test(path)?'jsketcher':/\.replicad\.json$/i.test(path)?'replicad':/\.(?:ipynb|light\.py|percent\.py)$/i.test(path)?'notebook':/\.drawio$/i.test(path)?'diagrams-net':/\.svg$/i.test(path)?'svg-editor':/\.excalidraw$/i.test(path)?'excalidraw':/\.(?:stl|obj|3mf)$/i.test(path)?'mesh-tool':/\.(?:gcode|gco|nc)$/i.test(path)?'gcode-preview':/\.(?:amss|wav|mp3|m4a|ogg|opus|webm|flac)$/i.test(path)?'audio-editor':/\.(?:csv|tsv)$/i.test(path)?'data-explorer':/\.(?:codisheet|xlsx)$/i.test(path)?'spreadsheet':/\.pdf$/i.test(path)?'pdf-viewer':/\.(?:doc|codidoc)$/i.test(path)?'document-editor':/\.(?:png|jpe?g|webp)$/i.test(path)?'image-editor':'text';
+ if(app==='audio-editor'){void openMirrorAudio(desktop,owner,path);return;}
+ desktop.open(app,Object.freeze({version:1,storage:'mirror',path,owner}));
+}
 
 // Mounted by both WebOS chat launchers. Only the desktop can authorize launches.
 function chatAssistantBar(host,ctx,valid,resource,selection) {
