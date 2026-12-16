@@ -560,7 +560,7 @@ function chatAssistantBar(host,ctx,valid,resource,selection) {
         return;
       }
       const [app,id,args]=action==='files'?['files','list',{path:argument||'/',limit:25}]:
-        ['calculator','calculate',{expression:argument}];
+        ['calculator','calculate',{expression:argument.replaceAll('×','*').replaceAll('÷','/').replaceAll('−','-')}];
       const registry=window.codiDesktopCommands;
       const find=()=>registry?.list().filter(c=>c.appId===app&&c.id===id)||[];
       if(!find().length){
@@ -578,7 +578,7 @@ function chatAssistantBar(host,ctx,valid,resource,selection) {
       const result=await registry.execute({windowId:target.windowId,command:id,args,
         ...(target.documentToken?{expectedDocumentToken:target.documentToken}:{})});
       if(!valid())return;
-      notice.textContent=action==='files'?result.total+' entries · '+result.entries.map(e=>e.name).join(', ')+
+      notice.textContent=action==='files'?result.total+(result.total===1?' entry · ':' entries · ')+result.entries.map(e=>e.name).join(', ')+
         (result.nextOffset!==null?' …':''):result.expression+' = '+result.result;
     }catch(error){if(valid())notice.textContent=error.message;}
   }
