@@ -998,7 +998,7 @@ class Desktop {
   }
   open(app,context){
     const keys=context&&Object.keys(context).sort().join(',');
-    const checkpointApp=['pocket-golf','memory-garden','gravity-pinball','kinetic-relay','lantern-leap','garden-defense','sky-courier','pocket-rally'].includes(app);
+    const checkpointApp=['pocket-golf','memory-garden','gravity-pinball','kinetic-relay','lantern-leap','garden-defense','sky-courier','pocket-rally','sling-targets','stack-balance'].includes(app);
     const revisionApp=['calculator','jsketcher','notebook','image-editor','svg-editor','excalidraw','diagrams-net','replicad','embroidery-studio','stitch-converter','arduino-simulator','pico-simulator','digital-logic','analog-workbench','circuitjs','electronics-design','kiri-moto','mesh-tool','document-editor','spreadsheet','data-explorer','pdf-viewer','gcode-preview'].includes(app)||checkpointApp;
     const temporaryFile=revisionApp&&context?.storage==='temporary'&&currentSession?.public.kind==='anonymous';
     const hasSelectedRevision=revisionApp&&(context?.storage==='mirror'||temporaryFile)&&keys==='owner,path,sha256,storage,version'&&typeof context.sha256==='string'&&/^[a-f0-9]{64}$/.test(context.sha256);
@@ -1326,7 +1326,7 @@ class Desktop {
     dialog.addEventListener('cancel',event=>{event.preventDefault();finish(false);});dialog.showModal();controls.firstElementChild.focus();
   }
   bindDocumentTitle(w) {
-    if(!['pdf-viewer','spreadsheet','document-editor','image-editor','data-explorer','digital-logic','circuitjs','arduino-simulator','falling-blocks','lantern-leap','garden-defense','gravity-pinball','kinetic-relay','sky-courier','pocket-rally'].includes(w.app))return;
+    if(!['pdf-viewer','spreadsheet','document-editor','image-editor','data-explorer','digital-logic','circuitjs','arduino-simulator','falling-blocks','lantern-leap','garden-defense','gravity-pinball','kinetic-relay','sky-courier','pocket-rally','sling-targets','stack-balance'].includes(w.app))return;
     if(Object.getOwnPropertyDescriptor(w,'title')?.set)return;
     let title=w.title;
     // These apps set w.title after an asynchronous open or save. A full
