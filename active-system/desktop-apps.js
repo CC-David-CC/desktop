@@ -559,7 +559,7 @@ function chatAssistantBar(host,ctx,valid,resource,selection) {
           now.time,now.summary,now.temperature==null?'':now.temperature+' °C',result.provider].filter(Boolean).join(' · ');
         return;
       }
-      const [app,id,args]=action==='files'?['files','list',{path:argument||'/',limit:25}]:
+      const [app,id,args]=action==='files'?['files','inspect-folder',{}]:
         ['calculator','calculate',{expression:argument.replaceAll('×','*').replaceAll('÷','/').replaceAll('−','-')}];
       const registry=window.codiDesktopCommands;
       const find=()=>registry?.list().filter(c=>c.appId===app&&c.id===id)||[];
@@ -571,15 +571,18 @@ function chatAssistantBar(host,ctx,valid,resource,selection) {
       const candidates=find();
       if(candidates.length!==1)throw Error('Open one '+app+' window and try again.');
       const target=candidates[0];
-      if(!await confirmDesktop(action==='files'?'List names in '+args.path+'?':'Calculate '+argument+'?',
+      if(!await confirmDesktop(action==='files'?'List names in '+(argument||'the current Files folder')+'?':'Calculate '+argument+'?',
            {signal:host.signal,requireTrustedClick:true,confirmLabel:'Continue'})||!valid())return;
       if(!find().some(c=>c.windowId===target.windowId&&c.documentToken===target.documentToken))
         throw Error('The selected window changed.');
       const result=await registry.execute({windowId:target.windowId,command:id,args,
         ...(target.documentToken?{expectedDocumentToken:target.documentToken}:{})});
       if(!valid())return;
+      if(action==='files' && argument && argument.replace(/^\/|\/$/g,'')!==result.directory)
+        throw Error('Open '+argument+' in Files, then use /files.');
       notice.textContent=action==='files'?result.total+(result.total===1?' entry · ':' entries · ')+result.entries.map(e=>e.name).join(', ')+
-        (result.nextOffset!==null?' …':''):result.expression+' = '+result.result;
+        (result.entries.length<result.total?' …':''):result.expression+' = '+
+        (typeof result.result==='object'?JSON.stringify(result.result):result.result);
     }catch(error){if(valid())notice.textContent=error.message;}
   }
   bar.runCommand=runCommand;
@@ -654,7 +657,7 @@ function chatAssistantBar(host,ctx,valid,resource,selection) {
     if(!dialog.isConnected)document.body.append(dialog);
     if(!dialog.open)dialog.showModal();
   }
-  bar.title='In chat, use /open Calculator, /calculate 6*7, /files /Documents or /weather London.';
+  bar.title='In chat, use /open Calculator, /calculate 6*7, /files or /weather London.';
   bar.append(textButton('Assistant',()=>inspect().catch(()=>notice.textContent='Could not load assistant settings.')),input,list,textButton('Open',()=>launch(input.value)),notice);
   return bar;
 }
