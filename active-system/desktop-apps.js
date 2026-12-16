@@ -827,6 +827,23 @@ function browserTools(ctx,resource,thread,same){
 // A calculator still opening for one invocation cannot be borrowed by a second.
 const assistantOpeningWindows=new WeakSet();
 const assistantBlankRequests=new WeakSet();
+// A chat may reconnect and create another dispatcher before a reply arrives.
+// Keep redeemed turns on this registered session only. Never evict a live turn
+// to admit an extra launch. Page reloads also require the broker's one-use gate.
+const assistantBlankTurns=new WeakMap();
+function reserveBlankTurn(session,turn){
+  let used=assistantBlankTurns.get(session);
+  if(!used)assistantBlankTurns.set(session,used=new Map());
+  const now=performance.now();
+  // Match the broker replay window, not the shorter list expiry.
+  for(const [id,expires] of used){
+    if(expires>now)break;
+    used.delete(id);
+  }
+  if(used.size>=4096||used.has(turn))return false;
+  used.set(turn,now+7200_000);
+  return true;
+}
 const assistantWeatherRequests=new WeakSet();
 const assistantFileRequests=new WeakSet(),assistantFilePages=new WeakMap(),assistantFileOpens=new WeakMap();
 const unsafeFileLabel=/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u;
@@ -932,7 +949,7 @@ function assistantCommands(scope){
   const host=this,desktop=host.desktop,session=host.session(),owner=host.w.ownerSub;
   const live=()=>owner && !host.signal.aborted && host.session()===session &&
     host.storage.signedInSubject()===owner && desktop.windows.includes(host.w);
-  const snapshots=new Map(),blankTurns=new Set();
+  const snapshots=new Map();
   const automatic=c=>c.appId==='calculator' && c.id==='calculate';
   const calculator=c=>automatic(c)||(c.appId==='calculator'&&c.id==='plot');
   const allowed=(c,p)=>calculator(c)?p.calculator===true:p.applications===true;
@@ -968,7 +985,10 @@ function assistantCommands(scope){
     if(assistantFilePages.get(desktop)?.dispatcher===snapshots)assistantFilePages.delete(desktop);
   };
   host.signal.addEventListener('abort',()=>{snapshots.clear();forgetFiles();},{once:true});
-  window.addEventListener('webos:assistant-tools-changed',forgetFiles,{signal:host.signal});
+  window.addEventListener('webos:assistant-tools-changed',()=>{
+    forgetFiles();
+    for(const [id,items] of snapshots)if(items[0]?.id==='new-blank')snapshots.delete(id);
+  },{signal:host.signal});
 
   const dispatch=async (action,request,context)=>{
     const registry=window.codiDesktopCommands;
@@ -985,26 +1005,32 @@ function assistantCommands(scope){
     const policy=async()=>current()?wait(scope(context)):null;
     try{
       if(action==='list'){
-        const p=await policy();
-        if(!current()||!p?.key)return null;
-        // Only a broker that recognized an explicit user request may ask
-        // for a blank launch. Never put it in general command discovery.
+        // Reserve before the first await. Lost lists, expiry and cancellation
+        // cannot grant a second opportunity, including for a different app.
         if(request&&Object.hasOwn(request,'explicitBlank')){
           const {explicitBlank:appId,turn}=request;
-          if(!['document-editor','spreadsheet'].includes(appId)||p.applications!==true||
+          if(!['ai-chat','open-webui'].includes(host.w.app)||session?.public?.kind!=='registered'||
+             session.public.sub!==owner||!['document-editor','spreadsheet'].includes(appId)||
              typeof turn!=='string'||!/^[a-f0-9]{32}$/.test(turn)||context.turn!==turn||
              Object.keys(request).some(k=>k!=='explicitBlank'&&k!=='turn')||
-             !visible(host.w)||desktop.active!==host.w.id||assistantBlankRequests.has(desktop)||
-             !blankAvailable(appId)||blankTurns.has(turn))return null;
+             !reserveBlankTurn(session,turn))return null;
+          const workspace=desktop.current,nextId=desktop.nextId,expires=performance.now()+60000,closed=available(appId);
+          const eligible=()=>visible(host.w)&&desktop.active===host.w.id&&desktop.current===workspace&&
+            desktop.nextId===nextId&&!assistantBlankRequests.has(desktop)&&performance.now()<expires;
+          if(!eligible())return null;
+          const p=await policy();
+          if(!current()||!p?.key||p.applications!==true||!eligible()||!blankAvailable(appId)||!closed)return null;
           const id=crypto.randomUUID(),kind=appId==='spreadsheet'?'workbook':'document';
           const command={appId,id:'new-blank',windowId:'new',
             description:'Ask to open one blank '+kind+' without saving. No file or content arguments.',
             parameters:{type:'object',properties:{},additionalProperties:false}};
           if(snapshots.size>=32)snapshots.delete(snapshots.keys().next().value);
-          snapshots.set(id,[{...command,key:p.key,workspace:desktop.current,nextId:desktop.nextId,turn,expires:performance.now()+60000}]);
+          snapshots.set(id,[{...command,key:p.key,workspace,nextId,turn,expires,origin:context.signal}]);
           return {id,commands:[command]};
         }
-        const commands=registry.list().filter(c=>target(c)&&!assistantOpeningWindows.has(target(c))&&allowed(c,p)&&
+        const p=await policy();
+        if(!current()||!p?.key)return null;
+        const commands=registry.list().filter(c=>c.id!=='new-blank'&&target(c)&&!assistantOpeningWindows.has(target(c))&&allowed(c,p)&&
           (!assistantDocumentApps.has(c.appId)||documentReview(c)&&c.documentToken&&mounted(c))&&
           (c.appId!=='files'||(inspectFiles(c)||reviewFile(c)&&filePage(c,p)?.paths.size)&&
             target(c).workspace===desktop.current&&!target(c).minimized&&!target(c).rolled)).map(c=>({...c}));
@@ -1066,6 +1092,11 @@ function assistantCommands(scope){
       const {id:list,index}=request;
       const c=snapshots.get(list)?.[index];
       if(!c)return expired;
+      const opening=c.id==='new-blank'&&c.windowId==='new';
+      if(opening){
+        if(c.consumed||c.origin?.aborted)return expired;
+        c.consumed=true;
+      }
       const json=JSON.stringify(request.args);
       if(!json||json.length>2000||!json.startsWith('{'))return {error:'Invalid command arguments.'};
       const args=JSON.parse(json);
@@ -1089,20 +1120,19 @@ function assistantCommands(scope){
         item.documentToken===c.documentToken);
       if(!await verified())return null;
       if(assistantOpeningWindows.has(c.window))return expired;
-      if(c.id==='new-blank'&&c.windowId==='new'){
-        if(blankTurns.has(c.turn)||assistantBlankRequests.has(desktop)||!Object.hasOwn(request,'explicitBlank')||
+      if(opening){
+        if(c.origin?.aborted||assistantBlankRequests.has(desktop)||!Object.hasOwn(request,'explicitBlank')||
            request.explicitBlank!==c.appId||
            request.turn!==c.turn||context.turn!==c.turn||json!=='{}'||
            Object.keys(request).some(k=>!['id','index','turn','explicitBlank','args'].includes(k)))return expired;
-        if(blankTurns.size>=64)blankTurns.delete(blankTurns.values().next().value);
-        blankTurns.add(c.turn);
         // An intervening launch followed by a close must not turn the old
         // request back into permission to create a replacement window.
-        const ready=()=>current()&&foreground()&&performance.now()<c.expires&&
+        const ready=()=>current()&&!c.origin?.aborted&&foreground()&&performance.now()<c.expires&&
           blankAvailable(c.appId)&&desktop.nextId===c.nextId;
         if(!ready())return expired;
         const sheet=c.appId==='spreadsheet',app=sheet?'Spreadsheet':'Document Editor',kind=sheet?'workbook':'document';
         assistantBlankRequests.add(desktop);
+        let mountTimer;
         const guard=setInterval(()=>{if(!ready())stop.abort();},150);
         try{
           const approved=await wait(host.ui.confirm('Open a new, unsaved '+kind+' in '+app+
@@ -1121,9 +1151,38 @@ function assistantCommands(scope){
           if(!w||before.has(w)||w.app!==c.appId)return null;
           const windowId=String(w.id),node=desktop.root.querySelector('[data-window="'+windowId+'"]');
           if(!node)return null;
-          const untouched=()=>current()&&desktop.current===c.workspace&&visible(w)&&node.isConnected&&
-            !node.hidden&&!node.inert&&node.appView?.signal?.aborted!==true&&
-            (desktop.active===host.w.id||desktop.active===w.id)&&desktop.windows.includes(w)&&
+          const sameWorkspace=()=>live()&&desktop.windows.includes(w)&&node.isConnected&&
+            desktop.current===c.workspace&&w.workspace===c.workspace&&host.w.workspace===c.workspace&&
+            (!w.ownerSub||w.ownerSub===owner)&&host.w.ownerSub===owner;
+          // This local navigation belongs to the window, independent of the
+          // broker reply. Preserve a slow mount or the user's first keystrokes.
+          // CSS shows the control only in phone mode, including after rotation.
+          const controls=node.querySelector('.window-caption .window-controls');
+          if(controls&&sameWorkspace()){
+            const cleanup=new AbortController(),options={signal:cleanup.signal};
+            const back=textButton('Back to chat',e=>{
+              if(!e.isTrusted||!desktop.singleApp||!back.isConnected||desktop.active!==w.id)return;
+              if(!sameWorkspace()||host.w.minimized||host.w.rolled)return retire();
+              desktop.activateWindow(host.w);
+            },'assistant-return-chat');
+            const observer=new MutationObserver(()=>{if(!sameWorkspace())retire();});
+            function retire(){observer.disconnect();cleanup.abort();back.remove();}
+            observer.observe(desktop.root,{childList:true});
+            observer.observe(node,{attributes:true,attributeFilter:['hidden']});
+            host.signal.addEventListener('abort',retire,options);
+            context.signal?.addEventListener('abort',retire,options);
+            window.addEventListener('webos:assistant-tools-changed',retire,options);
+            controls.before(back);
+          }
+          // A user can begin typing before the first readiness poll, or
+          // while the final permission read is outstanding. End only the RPC.
+          for(const type of ['beforeinput','input'])node.addEventListener(type,()=>stop.abort(),
+            {capture:true,once:true,signal:events.signal});
+          const deadline=performance.now()+5000;
+          mountTimer=setTimeout(()=>stop.abort(),5000);
+          const untouched=()=>current()&&!c.origin?.aborted&&sameWorkspace()&&visible(w)&&
+            performance.now()<deadline&&!node.hidden&&!node.inert&&node.appView?.signal?.aborted!==true&&
+            (desktop.active===host.w.id||desktop.active===w.id)&&
             !desktop.windows.some(other=>other!==w&&other.app===c.appId)&&
             !w.launchContext&&!w.fileContext&&!w.recordContext;
           const blank=()=>{
@@ -1135,20 +1194,16 @@ function assistantCommands(scope){
           };
           // The app sets its account owner only when it mounts. Wait for the
           // binding without reading document content or sending another command.
-          for(let i=0;i<50&&untouched()&&!blank();i++)await wait(new Promise(r=>setTimeout(r,100)));
-          if(!untouched()||!blank()||!await verified()||!untouched()||!blank())return null;
-          const controls=node.querySelector('.window-caption .window-controls');
-          if(desktop.singleApp&&controls){
-            const back=textButton('Back to chat',e=>{
-              if(e.isTrusted&&live()&&desktop.active===w.id&&desktop.current===host.w.workspace)
-                desktop.activateWindow(host.w);
-            },'assistant-return-chat');
-            controls.before(back);
-            host.signal.addEventListener('abort',()=>back.remove(),{once:true,signal:node.appView?.signal});
+          while(untouched()&&!blank()){
+            const state=sheet?w.spreadsheet:w.documentEditor;
+            if(state?.dirty||state?.edits)return null;
+            await wait(new Promise(r=>setTimeout(r,100)));
           }
+          if(!untouched()||!blank()||!await verified()||!untouched()||!blank())return null;
           return {status:'opened',appId:c.appId,windowId};
         }finally{
           clearInterval(guard);
+          clearTimeout(mountTimer);
           assistantBlankRequests.delete(desktop);
         }
       }

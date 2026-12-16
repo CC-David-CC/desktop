@@ -11,7 +11,7 @@ const make=(tag,cls='',text='')=>Object.assign(document.createElement(tag),{clas
 const textButton=(text,onclick)=>Object.assign(make('button','',text),{onclick});
 const notices=[],feedback=msg=>notices.push(msg);
 const enabledApp=id=>['text','document-editor','spreadsheet'].includes(id);
-let subject='member',session={},policy={key:'first',applications:true},thread=new AbortController();
+let subject='member',session={public:{sub:subject,kind:'registered'}},policy={key:'first',applications:true},thread=new AbortController();
 const chat={id:1,app:'ai-chat',ownerSub:subject,workspace:0},root=document.body;
 const desktop={active:1,current:0,nextId:6,windows:[chat],root};
 const host={w:chat,desktop,session:()=>session,storage:{signedInSubject:()=>subject},
@@ -47,6 +47,8 @@ function register(id,app,path){
 }
 let turn='b'.repeat(32);
 const blankContext=()=>({signal:thread.signal,turn});
+const freshDispatch=()=>host.assistantCommands(async()=>policy);
+const replayList=(app='spreadsheet')=>freshDispatch()('list',{explicitBlank:app,turn},blankContext());
 async function blankList(explicitBlank){
   turn=crypto.randomUUID().replaceAll('-','');
   listing=await dispatch('list',{turn,explicitBlank},blankContext());
@@ -106,6 +108,69 @@ with sync_playwright() as pw:
         assert not js("dispatch('list',{turn,explicitBlank:'spreadsheet',args:{path:'Secret'}},blankContext())")
         assert not js("policy.applications=false;blankList('document-editor')")
         js('policy.applications=true')
+        assert not js("replayList()")
+        # Reserve once even if the list never reaches the caller, a separate
+        # dispatcher races it or a session changes and the old one is restored.
+        assert js("blankList('spreadsheet')")
+        assert not js("replayList('document-editor')")
+        assert js("""async()=>{
+          const reply=await freshDispatch()('execute',{id:listing.id,index:0,args:{},turn,
+            explicitBlank:'spreadsheet'},blankContext());
+          return !!reply?.error;
+        }""")
+        assert not js("replayList()")
+        assert js('''async()=>{
+          const original=session;
+          session={public:{...original.public}};
+          try{return !!await replayList();}finally{session=original;}
+        }''')
+        assert not js("replayList()")
+        assert js('''async()=>{
+          const lost=turn;
+          for(let i=0;i<70;i++)if(!await blankList('document-editor'))return false;
+          turn=lost;
+          return !await replayList();
+        }''')
+        assert js('''async()=>{
+          const first=blankList('spreadsheet'),second=replayList();
+          return !!await first&&!await second;
+        }''')
+        js("thread.abort();thread=new AbortController();blankRun()")
+        stale()
+        assert not js("replayList()")
+        assert js("blankList('spreadsheet')")
+        js("window.dispatchEvent(new Event('webos:assistant-tools-changed'));blankRun()")
+        stale()
+        assert not js("replayList()")
+        assert js("blankList('document-editor')")
+        js("performance.now=()=>Number.MAX_SAFE_INTEGER;blankRun()")
+        stale()
+        js("delete performance.now")
+        assert not js("replayList()")
+        # Prune only expired turns, including at the session cap.
+        assert js("""()=>{
+          const testSession={};
+          let now=0;
+          performance.now=()=>now;
+          try{
+            if(!reserveBlankTurn(testSession,'first'))return false;
+            now=61000;
+            if(reserveBlankTurn(testSession,'first'))return false;
+            for(let i=0;i<4095;i++)if(!reserveBlankTurn(testSession,i))return false;
+            if(reserveBlankTurn(testSession,'overflow'))return false;
+            now=7200000;
+            return reserveBlankTurn(testSession,'first')&&!reserveBlankTurn(testSession,0)&&
+              !reserveBlankTurn(testSession,'overflow');
+          }finally{delete performance.now;}
+        }""")
+        # Registered commands cannot opt in to this reserved name.
+        assert js('''async()=>{
+          const old=window.codiDesktopCommands;
+          window.codiDesktopCommands={list:()=>[{appId:chat.app,id:'new-blank',windowId:'1'}]};
+          try{return !(await dispatch('list',null,blankContext()))?.commands.some(c=>c.id==='new-blank');}
+          finally{window.codiDesktopCommands=old;}
+        }''')
+        print('PASS',app,'one list per session and turn, lost reply, concurrency, expiry and stale thread')
         for target,kind,wid in [('document-editor','document',6),('spreadsheet','workbook',7)]:
             discover_blank="blankList('"+target+"')"
             offer=js(discover_blank)
@@ -117,6 +182,10 @@ with sync_playwright() as pw:
                         "explicitBlank:undefined","turn:'c'.repeat(32)","file:'other'"]:
                 js('blankRun({'+bad+'})')
                 stale()
+                js('blankRun()')
+                stale()
+                assert not js("replayList()")
+                assert js(discover_blank)
             js('blankRun()')
             approve_blank=dialog.get_by_role('button',name='Open blank '+kind,exact=True)
             expect(approve_blank).to_be_visible()
@@ -127,6 +196,7 @@ with sync_playwright() as pw:
             stale()
             js('blankRun()')
             stale()
+            assert not js("replayList()")
             for interrupt,reset in [
                 ("window.dispatchEvent(new Event('webos:assistant-tools-changed'))",""),
                 ("thread.abort()","thread=new AbortController()"),
@@ -141,6 +211,7 @@ with sync_playwright() as pw:
                 js(interrupt)
                 stale()
                 if reset:js(reset)
+                assert not js("replayList()")
             assert js(discover_blank)
             js('blankRun()')
             expect(approve_blank).to_be_visible()
@@ -162,8 +233,70 @@ with sync_playwright() as pw:
             stale()
             assert not js("dispatch('list',{turn,explicitBlank:'"+target+"'},blankContext())")
             assert js("desktop.windows.length===1")
+            assert not js("replayList()")
+        # Keep local phone navigation even when launch cannot be confirmed.
+        if width==390:
+            js("""()=>{
+              window.originalLaunch=desktop.launch;
+              desktop.singleApp=true;
+              desktop.activateWindow=w=>{desktop.active=w.id};
+              desktop.launch=(...args)=>{
+                const w=originalLaunch(...args),state=w.documentEditor;
+                const node=root.querySelector('[data-window="'+w.id+'"]');
+                const bar=make('div','window-caption');
+                bar.append(make('div','window-controls'));node.prepend(bar);
+                desktop.active=w.id;
+                state.loaded=false;
+                return w;
+              };
+            }""")
+            back=page.get_by_role('button',name='Back to chat')
+            for cause in ['typing','delayed','revoked','changed','workspace','closed']:
+                assert js("blankList('document-editor')")
+                js('blankRun()')
+                dialog.get_by_role('button',name='Open blank document',exact=True).tap()
+                expect(back).to_be_visible()
+                if cause=='typing':
+                    js("""()=>{
+                        const w=desktop.windows.at(-1);
+                        Object.assign(w.documentEditor,{loaded:true,dirty:true,edits:1});
+                        const target=document.querySelector('[data-window="'+w.id+'"] .ProseMirror');
+                        target.textContent='Manual edit';target.dispatchEvent(new Event('input'));
+                    }""")
+                elif cause=='delayed':
+                    js('performance.now=()=>Number.MAX_SAFE_INTEGER')
+                elif cause=='revoked':
+                    js("window.dispatchEvent(new Event('webos:assistant-tools-changed'))")
+                elif cause=='changed':
+                    js('thread.abort();thread=new AbortController()')
+                elif cause=='workspace':
+                    js("desktop.current=1;document.querySelector('.window-caption').parentNode.hidden=true")
+                else:
+                    js('desktop.windows.shift();root.append(make("hr"))')
+                stale()
+                js('delete performance.now')
+                assert not js("replayList()")
+                if cause in ('typing','delayed'):
+                    js('desktop.windows.at(-1).documentEditor.loaded=true')
+                    back.evaluate('b=>b.click()')
+                    assert js('desktop.active!==chat.id')
+                    back.tap()
+                    assert js('desktop.active===chat.id')
+                    if cause=='typing':
+                        assert js("document.querySelector('.window-caption').parentNode.querySelector('.ProseMirror').textContent")=='Manual edit'
+                else:
+                    expect(page.locator('.window-caption button')).to_have_count(0)
+                js("""()=>{
+                  const w=desktop.windows.pop();
+                  root.querySelector('[data-window="'+w.id+'"]').remove();
+                  desktop.active=chat.id;desktop.current=0;
+                  if(!desktop.windows.includes(chat))desktop.windows.push(chat);
+                }""")
+            js("desktop.launch=originalLaunch;desktop.singleApp=false")
+            print('PASS',app,'early typing and delayed readiness retain local return, stale navigation retires')
         # A manual close during mount must suppress the pending result.
         # Replaying the approved request cannot open a replacement.
+        prior_id=js('desktop.nextId')
         js("""()=>{
           const launch=desktop.launch;
           desktop.launch=(...args)=>{
@@ -179,7 +312,7 @@ with sync_playwright() as pw:
         stale()
         js('blankRun()')
         stale()
-        assert js("desktop.windows.length===1 && desktop.nextId===9")
+        assert js("desktop.windows.length===1 && desktop.nextId")==prior_id+1
         js("""()=>{
           register(2,'document-editor','/Beacon.codidoc');
           register(3,'document-editor','/Beacon.codidoc');
