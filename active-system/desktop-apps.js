@@ -56,6 +56,11 @@ function publicAppContent(id,desktop,w){
       }
       if(!placeholder.isConnected||desktop&&!desktop.windows.includes(w))return;
       const host=publicAppHost(desktop,w,id);
+      if(id==='ai-chat'||id==='open-webui')host.chatAssistantBar=chatAssistantBar;
+      if(id==='files'&&enabledApp('ai-chat'))host.askAIChat=(owner,path,digest)=>{
+        if(!owner||owner!==signedInSubject()||host.signal.aborted)return false;
+        return !!desktop.launch('ai-chat',undefined,{askAIChat:{owner,path,digest}});
+      };
       if(id==='files')host.refreshPanelPins=()=>panelPins?.refresh();
       if(id==='linux-x11')host.prepareGuestNetwork=prepareGuestNetwork;
       if(desktopAgentOperations)host.registerAgentView=desktopAgentOperations.register;
@@ -495,3 +500,161 @@ function openMirrorEditor(desktop,owner,path){if(owner===signedInSubject())deskt
 
 async function openSavedGameDocument(desktop,owner,path){let app='text';try{const c=await mirrorFileContext();if(owner!==signedInSubject()||!c.valid())return;const info=await c.files.stat(path);if(owner!==signedInSubject()||!c.valid())return;if(info.bytes<=1024*1024){const file=await c.files.read(path);if(owner!==signedInSubject()||!c.valid())return;if(file.data.byteLength<=1024*1024){const value=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(file.data));if(value?.format==='ksu.game.save'&&['falling-blocks','owl-companion','physics-playground','snake-garden','clockwork-room','chess-study','solitaire','sky-courier','marble-works','stack-balance','crystal-defense','drone-circuit','reactive-control-desk','story-cards','expression-puppet','rhythm-garden','lantern-leap','garden-defense','pocket-rally','sling-targets','gravity-pinball','kinetic-relay','tabletop-bot-arena','pocket-golf','target-garden','orbital-courier','clockwork-quest','memory-garden'].includes(value.appId))app=value.appId;}}}catch{}if(owner===signedInSubject())desktop.open(app,Object.freeze({version:1,storage:'mirror',path,owner}));}
 function openMirrorDocument(desktop,owner,path){if(owner!==signedInSubject())return;if(/\.game\.json$/i.test(path)){void openSavedGameDocument(desktop,owner,path);return;}const app=/\.brf$/i.test(path)?'microduck':/\.stitchfoundry$/i.test(path)?'embroidery-studio':/\.stitch\.svg$/i.test(path)||/\.(?:pes|dst|jef|exp|vp3|xxx)$/i.test(path)?'stitch-converter':/\.pico$/i.test(path)?'pico-simulator':/\.hex$/i.test(path)?'arduino-simulator':/\.dez$/i.test(path)?'electronics-design':/\.kiri$/i.test(path)?'kiri-moto':/\.meshproj$/i.test(path)?'mesh-tool':/\.circuit$/i.test(path)?'circuitjs':/\.logic\.json$/i.test(path)?'digital-logic':/\.codi-data\.json$/i.test(path)?'data-explorer':/(?:\.cad|\.jsketcher\.json)$/i.test(path)?'jsketcher':/\.replicad\.json$/i.test(path)?'replicad':/\.(?:ipynb|light\.py|percent\.py)$/i.test(path)?'notebook':/\.drawio$/i.test(path)?'diagrams-net':/\.svg$/i.test(path)?'svg-editor':/\.excalidraw$/i.test(path)?'excalidraw':/\.(?:stl|obj|3mf)$/i.test(path)?'mesh-tool':/\.(?:gcode|gco|nc)$/i.test(path)?'gcode-preview':/\.(?:amss|wav|mp3|m4a|ogg|opus|webm|flac)$/i.test(path)?'audio-editor':/\.(?:csv|tsv)$/i.test(path)?'data-explorer':/\.(?:codisheet|xlsx)$/i.test(path)?'spreadsheet':/\.pdf$/i.test(path)?'pdf-viewer':/\.(?:doc|codidoc)$/i.test(path)?'document-editor':/\.(?:png|jpe?g|webp)$/i.test(path)?'image-editor':'text';desktop.open(app,Object.freeze({version:1,storage:'mirror',path,owner}));}
+
+// Mounted by both WebOS chat launchers. Only the desktop can authorize launches.
+function chatAssistantBar(host,ctx,valid,resource,selection) {
+  const bar=make('div','chat-assistant-bar');
+  bar.style.cssText='display:flex;gap:.5rem;align-items:center;padding:.35rem .6rem;flex-wrap:wrap';
+  const notice=make('span');notice.setAttribute('role','status');
+  const apps=()=>{
+    const result=new Map();
+    function visit(entries){
+      for(const entry of entries){
+        if(entry.children){visit(entry.children);continue;}
+        const id=applicationIds[entry.name];
+        if(id && enabledApp(id) && !menuDisabledTitle(entry) && !entry.action)
+          result.set(id,applicationName(id,entry.name));
+      }
+    }
+    if(valid())visit(visibleMenuEntries(desktopMenu,true));
+    return result;
+  };
+  async function launch(query){
+    const requested=query.trim().toLowerCase().replace(/^\/?(?:please )?(?:open|launch|start)\s+/,'');
+    const matches=[...apps()].filter(([id,name])=>[id,name.toLowerCase()].includes(requested));
+    if(matches.length!==1){notice.textContent='Choose an available app by name.';return false;}
+    const [id,name]=matches[0];
+    const approved=await confirmDesktop('Open '+name+'? This does not share a file with the chat.',
+      {title:'Open an app',confirmLabel:'Open',signal:host.signal,requireTrustedClick:true});
+    if(!approved||!valid()||apps().get(id)!==name)return false;
+    const opened=!!host.desktop.launch(id);
+    notice.textContent=opened?'Opened '+name+'.':'Could not open '+name+'.';
+    return opened;
+  }
+  async function runCommand(text){
+    if(!valid()||typeof text!=='string'||text.length>540)return;
+    const parts=/^\/(open|calculate|weather|files)(?:[ \t]+([^\r\n]+))?$/i.exec(text.trim());
+    if(!parts)return;
+    const action=parts[1].toLowerCase(),argument=parts[2]?.trim()||'';
+    if(action==='open')return launch(argument);
+    try{
+      if(action==='weather'){
+        if(!enabledApp('weather')||argument.length<2)throw Error('Choose a city for Weather.');
+        const get=async(route,params)=>{
+          const response=await fetch('/services/weather/'+route+'?'+new URLSearchParams(params),{signal:host.signal});
+          if(!response.ok)throw Error('Weather is unavailable.');
+          return response.json();
+        };
+        const {results}=await get('places',{q:argument,count:5});
+        if(!valid())return;
+        if(!results.length)throw Error('City not found. Check the spelling.');
+        const city=results[0];
+        const name=[city.name,city.countryCode].filter(Boolean).join(', ');
+        if(!await confirmDesktop('Look up weather for '+name+' ('+city.lat+', '+city.lon+')?',
+            {signal:host.signal,requireTrustedClick:true,confirmLabel:'Get weather'})||!valid())return;
+        const result=await get('weather',{lat:city.lat,lon:city.lon});
+        if(!valid())return;
+        const now=result.current;
+        notice.textContent=[name,result.freshness.stale?'Cached, may be outdated':now.source,
+          now.time,now.summary,now.temperature==null?'':now.temperature+' °C',result.provider].filter(Boolean).join(' · ');
+        return;
+      }
+      const [app,id,args]=action==='files'?['files','list',{path:argument||'/',limit:25}]:
+        ['calculator','calculate',{expression:argument}];
+      const registry=window.codiDesktopCommands;
+      const find=()=>registry?.list().filter(c=>c.appId===app&&c.id===id)||[];
+      if(!find().length){
+        if(!await launch(app))return;
+        for(let i=0;i<40&&valid()&&!find().length;i++)await new Promise(resolve=>setTimeout(resolve,125));
+      }
+      if(!valid())return;
+      const candidates=find();
+      if(candidates.length!==1)throw Error('Open one '+app+' window and try again.');
+      const target=candidates[0];
+      if(!await confirmDesktop(action==='files'?'List names in '+args.path+'?':'Calculate '+argument+'?',
+           {signal:host.signal,requireTrustedClick:true,confirmLabel:'Continue'})||!valid())return;
+      if(!find().some(c=>c.windowId===target.windowId&&c.documentToken===target.documentToken))
+        throw Error('The selected window changed.');
+      const result=await registry.execute({windowId:target.windowId,command:id,args,
+        ...(target.documentToken?{expectedDocumentToken:target.documentToken}:{})});
+      if(!valid())return;
+      notice.textContent=action==='files'?result.total+' entries · '+result.entries.map(e=>e.name).join(', ')+
+        (result.nextOffset!==null?' …':''):result.expression+' = '+result.result;
+    }catch(error){if(valid())notice.textContent=error.message;}
+  }
+  bar.runCommand=runCommand;
+  notice.style.cssText='max-height:6rem;overflow:auto;overflow-wrap:anywhere';
+  const input=make('input');input.placeholder='Open an app…';input.setAttribute('aria-label','App name');
+  const list=make('datalist');list.id='chat-apps-'+crypto.randomUUID();input.setAttribute('list',list.id);
+  input.onfocus=()=>list.replaceChildren(...[...apps().values()].sort().map(name=>new Option(name,name)));
+  input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();void launch(input.value);}};
+  const dialog=make('dialog');dialog.className='codi-confirm-dialog';
+  dialog.style.cssText='width:min(32rem,90vw);max-height:80vh;overflow:auto';
+  host.signal.addEventListener('abort',()=>dialog.remove(),{once:true});
+  let state,selected={},options;
+  async function inspect(){
+    selected=await selection();
+    if(!valid())return;
+    options=await ctx.files.request('assistant-options',{resource,thread:selected.thread||'default'});
+    await update();
+  }
+  async function update(operation='assistant-read',data={}){
+    if(!valid())return;
+    try{
+      const result=await ctx.files.request(operation,{resource,revision:state?.revision,...data});
+      if(!valid())return;
+      state=result;render();
+    }catch(error){if(valid())(dialog.open?dialog:bar).append(make('p','',error.message));}
+  }
+  function field(label,value,limit){
+    const wrapper=make('label','',label),control=make(limit>80?'textarea':'input');
+    wrapper.style.display='block';control.style.cssText='display:block;width:100%;box-sizing:border-box;margin:.4rem 0';
+    control.value=value;control.maxLength=limit;wrapper.append(control);dialog.append(wrapper);return control;
+  }
+  async function remember(text,index){
+    if(!text.trim()||!valid())return;
+    if(await confirmDesktop(text,{title:'Remember in both chats?',confirmLabel:'Remember',
+        signal:host.signal,requireTrustedClick:true}))await update('assistant-remember',{text,...(index===undefined?{}:{index}),confirmed:true});
+  }
+  function render(){
+    dialog.replaceChildren(textButton('Close',()=>dialog.close()),make('h2','','Assistant for both chats'));
+    if(options){
+      dialog.append(make('h3','',selected.thread?'This conversation':'Defaults for this chat app'));
+      for(const [key,title] of [['preferences','Use saved profile, memories and skills'],['search','Search attached documents with OpenViking']]){
+        const label=make('label'),box=make('input');box.type='checkbox';box.checked=options[key];
+        label.style.display='block';label.append(box,document.createTextNode(' '+title));dialog.append(label);
+        box.onchange=async()=>{
+          box.disabled=true;
+          try{
+            if(!valid()||((await selection()).thread||null)!==(selected.thread||null))throw Error();
+            options=await ctx.files.request('assistant-set-options',{resource,thread:selected.thread||'default',...options,[key]:box.checked});
+          }catch{box.checked=!box.checked;dialog.append(make('p','','Could not update this chat. Reopen settings.'));}
+          finally{box.disabled=false;}
+        };
+      }
+      dialog.append(make('small','','When search is off, attached documents are read directly. Remove an attachment to stop sharing it.'));
+    }
+    const name=field('Assistant name',state.profile.name,60),instructions=field('Custom instructions',state.profile.instructions,2000);
+    dialog.append(textButton('Save profile',()=>update('assistant-profile',{name:name.value,instructions:instructions.value})),
+      make('h3','','Memories'));
+    state.memories.forEach((fact,index)=>{
+      const value=field('Memory '+(index+1),fact,400);
+      dialog.append(textButton('Update',()=>remember(value.value,index)),
+        textButton('Forget',()=>update('assistant-forget',{index})));
+    });
+    const fact=field('New memory or selected text',selected.selection||'',400);
+    dialog.append(textButton('Remember',()=>remember(fact.value)),make('h3','','Prompt skills'));
+    for(const [name,text] of Object.entries(state.skills)){
+      const prompt=field('/'+name,text,2000);
+      dialog.append(textButton('Update',()=>update('assistant-skill',{name,text:prompt.value,edit:true})),
+        textButton('Delete',()=>update('assistant-remove-skill',{name})));
+    }
+    const command=field('New command (e.g. /brief)','',32),prompt=field('Prompt','',2000);
+    dialog.append(textButton('Create command',()=>update('assistant-skill',{name:command.value,text:prompt.value})));
+    if(!dialog.isConnected)document.body.append(dialog);
+    if(!dialog.open)dialog.showModal();
+  }
+  bar.title='In chat, use /open Calculator, /calculate 6*7, /files /Documents or /weather London.';
+  bar.append(textButton('Assistant',()=>inspect().catch(()=>notice.textContent='Could not load assistant settings.')),input,list,textButton('Open',()=>launch(input.value)),notice);
+  return bar;
+}
