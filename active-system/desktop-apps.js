@@ -58,7 +58,10 @@ function publicAppContent(id,desktop,w){
       if(!placeholder.isConnected||desktop&&!desktop.windows.includes(w))return;
       const host=publicAppHost(desktop,w,id);
       if(id==='assistant')Object.assign(host,{assistantEditor,browserTools});
-      if(id==='ai-chat'||id==='open-webui')host.chatAssistantBar=chatAssistantBar;
+      if(id==='ai-chat'||id==='open-webui'){
+        host.chatAssistantBar=chatAssistantBar;
+        host.assistantCommands=assistantCommands;
+      }
       if(id==='files'&&enabledApp('ai-chat'))host.askAIChat=(owner,path,digest)=>{
         if(!owner||owner!==signedInSubject()||host.signal.aborted)return false;
         return !!desktop.launch('ai-chat',undefined,{askAIChat:{owner,path,digest}});
@@ -754,6 +757,7 @@ function browserTools(ctx,resource,thread,same){
           try{
             if(!await same())throw Error();
             policy=await ctx.files.request('assistant-set-tools',{...params,...policy,[key]:box.checked});
+            window.dispatchEvent(new Event('webos:assistant-tools-changed'));
             if(!await same())throw Error();
             status.textContent='Tool access saved.';body.disabled=false;
           }catch{box.checked=policy[key];status.textContent='Reopen browser tools to verify access.';}
@@ -766,4 +770,141 @@ function browserTools(ctx,resource,thread,same){
     finally{busy=false;}
   };
   return panel;
+}
+
+// A calculator still opening for one invocation cannot be borrowed by a second.
+const assistantOpeningWindows=new WeakSet();
+
+// Called on the mounted chat host. The socket gets opaque list IDs, never document tokens.
+function assistantCommands(scope){
+  const host=this,desktop=host.desktop,session=host.session(),owner=host.w.ownerSub;
+  const live=()=>owner && !host.signal.aborted && host.session()===session &&
+    host.storage.signedInSubject()===owner && desktop.windows.includes(host.w);
+  const snapshots=new Map();
+  const automatic=c=>c.appId==='calculator' && c.id==='calculate';
+  const calculator=c=>automatic(c)||(c.appId==='calculator'&&c.id==='plot');
+  const allowed=(c,p)=>calculator(c)?p.calculator===true:p.applications===true;
+  const target=c=>desktop.windows.find(w=>String(w.id)===c.windowId && w.app===c.appId &&
+    (!w.ownerSub||w.ownerSub===owner));
+  const available=()=>enabledApp('calculator') && !desktop.windows.some(w=>w.app==='calculator');
+  const expired={error:'Desktop command expired. Request a fresh list.'};
+  host.signal.addEventListener('abort',()=>snapshots.clear(),{once:true});
+
+  return async (action,request,context)=>{
+    const registry=window.codiDesktopCommands;
+    if(!registry||!live()||!context||context.signal?.aborted)return null;
+    const stop=new AbortController();
+    const signal=AbortSignal.any([host.signal,stop.signal,...(context.signal?[context.signal]:[])]);
+    const current=()=>!signal.aborted && live() && window.codiDesktopCommands===registry;
+    let progress,owned,touched=false,dispatched=false;
+    const events=new AbortController();
+    window.addEventListener('webos:assistant-tools-changed',()=>stop.abort(),{signal:events.signal});
+    const cancelled=new Promise(resolve=>signal.addEventListener('abort',()=>resolve(null),
+      {once:true,signal:events.signal}));
+    const wait=promise=>Promise.race([promise,cancelled]);
+    const policy=async()=>current()?wait(scope(context)):null;
+    try{
+      if(action==='list'){
+        const p=await policy();
+        if(!current()||!p?.key)return null;
+        const commands=registry.list().filter(c=>target(c)&&!assistantOpeningWindows.has(target(c))&&allowed(c,p));
+        if(p.calculator===true&&available()){
+          commands.push({appId:'calculator',windowId:'new',id:'calculate',
+            description:'Calculate an expression in this calculator window.',
+            parameters:{type:'object',required:['expression'],properties:{
+              expression:{type:'string',maxLength:1024},unit:{enum:['radians','degrees']}}}});
+          commands.push({appId:'calculator',windowId:'new',id:'plot',
+            description:'Plot y = f(x) in Calculator, preserving existing curves. Requires confirmation.',
+            parameters:{type:'object',required:['expression'],additionalProperties:false,
+              properties:{expression:{type:'string',maxLength:1024}}}});
+        }
+        if(!commands.length)return null;
+        const id=crypto.randomUUID();
+        if(snapshots.size>=32)snapshots.delete(snapshots.keys().next().value);
+        snapshots.set(id,commands.map(c=>({...c,key:p.key,window:target(c)})));
+        return {id,commands:commands.map(({appId,windowId,id,description,parameters})=>
+          ({appId,windowId,id,description,parameters}))};
+      }
+      if(action!=='execute'||!Number.isInteger(request?.index))return null;
+      const {id:list,index}=request;
+      const c=snapshots.get(list)?.[index];
+      if(!c)return expired;
+      const json=JSON.stringify(request.args);
+      if(!json||json.length>2000||!json.startsWith('{'))return {error:'Invalid command arguments.'};
+      const args=JSON.parse(json);
+      if(calculator(c)&&(typeof args.expression!=='string'||!args.expression.trim()||
+          args.expression.length>1024||Object.keys(args).some(k=>k!=='expression'&&(c.id==='plot'||k!=='unit'))||
+          (args.unit!==undefined&&!['radians','degrees'].includes(args.unit))))return {error:'Invalid calculator arguments.'};
+      const verified=async()=>{
+        const p=await policy();
+        return current() && snapshots.get(list)?.[index]===c && p?.key===c.key && allowed(c,p);
+      };
+      const bound=()=>c.window && target(c)===c.window && registry.list().some(item=>
+        item.windowId===c.windowId && item.appId===c.appId && item.id===c.id &&
+        item.documentToken===c.documentToken);
+      if(!await verified())return null;
+      if(assistantOpeningWindows.has(c.window))return expired;
+
+      progress=make('div','assistant-command-progress');
+      progress.style.cssText='position:fixed;bottom:3rem;right:1rem;z-index:2147483646;background:Canvas;color:CanvasText;padding:.6rem;border:1px solid;border-radius:.5rem';
+      const label=make('span','','Running '+c.appId+' / '+c.id+'… ');
+      label.setAttribute('role','status');
+      progress.append(label,textButton('Cancel',()=>stop.abort()));
+      desktop.root.append(progress);
+      if(c.windowId==='new'&&calculator(c)){
+        // Never redirect an idle offer to a window opened between discovery and dispatch.
+        if(!available())return expired;
+        const before=new Set(desktop.windows);
+        const opened=desktop.launch('calculator');
+        if(!opened||before.has(opened)||opened.app!=='calculator'||!desktop.windows.includes(opened))return expired;
+        owned=opened;
+        assistantOpeningWindows.add(owned);
+        for(const offer of snapshots.get(list)??[]){
+          if(offer.windowId==='new'&&calculator(offer)){
+            offer.windowId=String(owned.id);
+            offer.window=owned;
+          }
+        }
+        const watch=e=>{
+          if(e.target.closest?.('[data-window]')?.dataset.window===c.windowId)touched=true;
+        };
+        for(const type of ['pointerdown','keydown','input','change','drop']){
+          desktop.root.addEventListener(type,watch,{capture:true,signal:events.signal});
+        }
+        label.textContent='Opening Calculator… ';
+        for(let i=0;i<50&&current()&&!bound()&&target(c)===owned&&!touched;i++){
+          await wait(new Promise(resolve=>setTimeout(resolve,100)));
+        }
+        label.textContent=c.id==='plot'?'Plotting… ':'Calculating… ';
+      }
+      if(!current())return null;
+      if(!bound()||touched)return expired;
+      if(!automatic(c)){
+        const approved=await wait(host.ui.confirm('Run '+c.id+' in '+c.appId+' (window '+c.windowId+')?',{
+          title:'Confirm desktop command',items:[json],requireTrustedClick:true,confirmLabel:'Run',signal}));
+        if(!current())return null;
+        if(approved!==true)return {error:'Command was not approved.'};
+      }
+      if(!await verified())return null;
+      if(!bound()||touched)return expired;
+      if(owned)assistantOpeningWindows.delete(owned);
+      dispatched=true;
+      const result=await wait(registry.execute({windowId:c.windowId,command:c.id,args,
+        ...(c.documentToken?{expectedDocumentToken:c.documentToken}:{})}));
+      if(!current()||!await verified()||!bound())return null;
+      const text=JSON.stringify(result??{done:true});
+      return text.length<=65536?JSON.parse(text):{error:'Result too large. Request a smaller range.'};
+    }catch{return null;}
+    finally{
+      events.abort();
+      progress?.remove();
+      // Dispatch may have committed a result even when the reply was cancelled.
+      if(owned&&!touched&&!dispatched&&live()&&desktop.windows.includes(owned)&&
+          !owned.fileContext&&!owned.recordContext&&!owned.expression&&!owned.result&&!owned.lastCalculation&&
+          !owned.calculator?.dirty&&!windowHasChanges(owned)){
+        try{await desktop.requestWindowClose(owned);}catch{/* A failed close leaves the window intact. */}
+      }
+      if(owned)assistantOpeningWindows.delete(owned);
+    }
+  };
 }

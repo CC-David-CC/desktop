@@ -629,6 +629,7 @@ const applicationMenuLabels=new Map(Object.values(applicationDisplayNames).map((
 const applicationMenuNames=new WeakMap();
 indexApplicationMenu(desktopMenu);
 
+const guestSignInApps=new Set(['ai-chat','open-webui','assistant','image-studio','gpu-text','ledger']);
 const signedInMenuApps=new Set(['motion-studio','moodle','turnover','mailcraft','open-webui','ai-chat','assistant','account-management','webos-chat','remote-desktop']);
 function visibleMenuEntries(entries, signedIn) {
   const visible=[];
@@ -638,7 +639,7 @@ function visibleMenuEntries(entries, signedIn) {
       if(children.length)visible.push({...entry,children});
     } else {
       const id=applicationIds[entry.name];
-      if(previewEnabled(id)&&(signedIn||!signedInMenuApps.has(id)))visible.push(entry);
+      if(previewEnabled(id)&&(signedIn||!signedInMenuApps.has(id)||guestSignInApps.has(id)))visible.push(entry);
     }
   }
   return visible;
@@ -931,6 +932,15 @@ class Desktop {
       const app=applicationIds[entry.name], key=categoryIcons[entry.name] || entry.icon;
       const glyph=app ? appIcon(app) : icon(key,!!reference.icons[key]||String(key||'').includes('/'));
       row.append(arrow,glyph,make('span','row-text',displayName));
+      const promptSignIn=!disabledTitle&&!entry.action&&!entry.children&&guestSignInApps.has(app)&&!signedInSubject();
+      if(promptSignIn){
+        const hint=make('small','sign-in-hint','Sign in');
+        hint.setAttribute('aria-hidden','true');
+        row.append(hint);
+        row.title='Sign in to use this app';
+        row.setAttribute('aria-description',row.title);
+        row.setAttribute('aria-haspopup','dialog');
+      }
       const open=()=>{
         pane.querySelectorAll('.selected').forEach(item=>{
           item.classList.remove('selected');item.setAttribute('aria-expanded','false');
@@ -951,7 +961,18 @@ class Desktop {
           $('button:not(:disabled)',open())?.focus();
           return;
         }
-        this.closePopups();this.launchEntry(entry);
+        this.closePopups();
+        if(promptSignIn&&!signedInSubject()){
+          const anchor=this.root.querySelector('button.account');
+          if(accountTransition)return;
+          if(!anchor||identityConfig?.identity?.mode!=='server'||!identityConfig.accounts?.actions?.includes('signin')){
+            feedback('Accounts are unavailable in this preview.');
+            return;
+          }
+          this.showAccountForm('signin',anchor);
+          return;
+        }
+        this.launchEntry(entry);
       });
       row.addEventListener('keydown',event=>{
         if(!entry.children||(event.key!=='ArrowRight'&&(event.key!=='ArrowLeft'||depth)))return;
