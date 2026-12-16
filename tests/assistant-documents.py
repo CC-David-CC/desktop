@@ -241,7 +241,7 @@ with sync_playwright() as pw:
               desktop.singleApp=true;
               desktop.activateWindow=w=>{desktop.active=w.id};
               desktop.launch=(...args)=>{
-                const w=originalLaunch(...args),state=w.documentEditor;
+                const w=originalLaunch(...args),state=w.documentEditor||w.spreadsheet;
                 const node=root.querySelector('[data-window="'+w.id+'"]');
                 const bar=make('div','window-caption');
                 bar.append(make('div','window-controls'));node.prepend(bar);
@@ -251,6 +251,30 @@ with sync_playwright() as pw:
               };
             }""")
             back=page.get_by_role('button',name='Back to chat')
+            for target,kind in [('document-editor','document'),('spreadsheet','workbook')]:
+                assert js("blankList('"+target+"')")
+                js("""()=>{
+                  window.command=new AbortController();
+                  window.navigation=new AbortController();
+                  window.confirmedRequest={id:listing.id,index:0,args:{},turn,explicitBlank:listing.commands[0].appId};
+                  response=dispatch('execute',confirmedRequest,
+                    {turn,signal:command.signal,navigationSignal:navigation.signal});
+                }""")
+                dialog.get_by_role('button',name='Open blank '+kind,exact=True).tap()
+                expect(back).to_be_visible()
+                js('()=>{const w=desktop.windows.at(-1);(w.documentEditor||w.spreadsheet).loaded=true}')
+                assert js('response')['status']=='opened'
+                js('command.abort()')
+                assert js("dispatch('execute',confirmedRequest,blankContext())").get('error')
+                expect(back).to_be_visible()
+                back.tap()
+                assert js('desktop.active===chat.id')
+                js('navigation.abort()')
+                expect(back).to_have_count(0)
+                js("""()=>{
+                  const w=desktop.windows.pop();
+                  root.querySelector('[data-window="'+w.id+'"]').remove();
+                }""")
             for cause in ['typing','delayed','revoked','changed','workspace','closed']:
                 assert js("blankList('document-editor')")
                 js('blankRun()')

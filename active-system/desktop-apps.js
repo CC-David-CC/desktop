@@ -944,6 +944,33 @@ function documentConsent(c,args,metadata){
   return {title,message,confirmLabel,rows,details,mutation};
 }
 
+// A local window control has no command, snapshot, dispatcher or thread ID.
+// The originating view can retire navigation independently of its finished RPC.
+function attachBlankReturn(host,session,owner,workspace,w,node,navigationSignal){
+  const desktop=host.desktop,chat=host.w;
+  const eligible=()=>!host.signal.aborted&&!navigationSignal?.aborted&&
+    host.session()===session&&host.storage.signedInSubject()===owner&&
+    desktop.windows.includes(chat)&&desktop.windows.includes(w)&&node.isConnected&&
+    desktop.current===workspace&&w.workspace===workspace&&chat.workspace===workspace&&
+    (!w.ownerSub||w.ownerSub===owner)&&chat.ownerSub===owner&&!chat.minimized&&!chat.rolled;
+  const controls=node.querySelector('.window-caption .window-controls');
+  if(!controls||!eligible())return;
+  const cleanup=new AbortController(),options={signal:cleanup.signal};
+  const back=textButton('Back to chat',e=>{
+    if(!e.isTrusted||!desktop.singleApp||!back.isConnected||desktop.active!==w.id)return;
+    if(!eligible())return retire();
+    desktop.activateWindow(chat);
+  },'assistant-return-chat');
+  const observer=new MutationObserver(()=>{if(!eligible())retire();});
+  function retire(){observer.disconnect();cleanup.abort();back.remove();}
+  observer.observe(desktop.root,{childList:true});
+  observer.observe(node,{attributes:true,attributeFilter:['hidden']});
+  host.signal.addEventListener('abort',retire,options);
+  navigationSignal?.addEventListener('abort',retire,options);
+  window.addEventListener('webos:assistant-tools-changed',retire,options);
+  controls.before(back);
+}
+
 // Called on the mounted chat host. The socket gets opaque list IDs, never document tokens.
 function assistantCommands(scope){
   const host=this,desktop=host.desktop,session=host.session(),owner=host.w.ownerSub;
@@ -1154,26 +1181,9 @@ function assistantCommands(scope){
           const sameWorkspace=()=>live()&&desktop.windows.includes(w)&&node.isConnected&&
             desktop.current===c.workspace&&w.workspace===c.workspace&&host.w.workspace===c.workspace&&
             (!w.ownerSub||w.ownerSub===owner)&&host.w.ownerSub===owner;
-          // This local navigation belongs to the window, independent of the
-          // broker reply. Preserve a slow mount or the user's first keystrokes.
-          // CSS shows the control only in phone mode, including after rotation.
-          const controls=node.querySelector('.window-caption .window-controls');
-          if(controls&&sameWorkspace()){
-            const cleanup=new AbortController(),options={signal:cleanup.signal};
-            const back=textButton('Back to chat',e=>{
-              if(!e.isTrusted||!desktop.singleApp||!back.isConnected||desktop.active!==w.id)return;
-              if(!sameWorkspace()||host.w.minimized||host.w.rolled)return retire();
-              desktop.activateWindow(host.w);
-            },'assistant-return-chat');
-            const observer=new MutationObserver(()=>{if(!sameWorkspace())retire();});
-            function retire(){observer.disconnect();cleanup.abort();back.remove();}
-            observer.observe(desktop.root,{childList:true});
-            observer.observe(node,{attributes:true,attributeFilter:['hidden']});
-            host.signal.addEventListener('abort',retire,options);
-            context.signal?.addEventListener('abort',retire,options);
-            window.addEventListener('webos:assistant-tools-changed',retire,options);
-            controls.before(back);
-          }
+          // The user's window outlives the one-shot command, including when
+          // readiness is slow or a reply is lost after launch.
+          attachBlankReturn(host,session,owner,c.workspace,w,node,context.navigationSignal??context.signal);
           // A user can begin typing before the first readiness poll, or
           // while the final permission read is outstanding. End only the RPC.
           for(const type of ['beforeinput','input'])node.addEventListener(type,()=>stop.abort(),
