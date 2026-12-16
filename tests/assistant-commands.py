@@ -30,7 +30,7 @@ with sync_playwright() as pw:
           f.closed.push(w);
           if(!w.veto)this.windows=this.windows.filter(item=>item!==w);
         }};
-        const f={desktop,controller,closed:[],entries:[],calls:[],approvals:[],
+        const f={desktop,controller,session,closed:[],entries:[],calls:[],approvals:[],
           context:{signal:controller.signal},policy:{key:'a',calculator:true,applications:false}};
         window.codiDesktopCommands={
           list:()=>f.entries,execute:async input=>{f.calls.push(input);return f.result??42;}
@@ -120,6 +120,57 @@ with sync_playwright() as pw:
         assert page.evaluate('f.closed.length') == int(mode in ['cancel','abort','veto'])
         assert page.evaluate('f.desktop.windows.length') == (1 if mode in ['cancel','abort'] else 2)
         assert not page.locator('.assistant-command-progress').count()
+    page.evaluate("""async()=>{
+      for(const app of ['ai-chat','open-webui']){
+        document.body.replaceChildren();
+        const f=fixture(),d=f.desktop,chat=d.windows[0],w=d.launch('image-editor');
+        f.session.public={kind:'registered',sub:'member'};
+        f.policy={key:'scope',applications:true};
+        chat.app=app;chat.workspace=w.workspace=d.current=1;d.active=chat.id;
+        d.singleApp=app==='open-webui';
+        const render=()=>d.windows.forEach(win=>recordReviewVisibility(d,win));
+        render();
+        w.launchContext={path:'/private.png',owner:'member',storage:'mirror'};
+        w.imageEditor={path:'/private.png',edits:0,dirty:false};
+        w.element.appView={element:w.element,lifecycle:{snapshot:()=>({revision:1})}};
+        const grant=new AbortController();
+        f.context.turn='a'.repeat(32);
+        f.context.guardSignal=grant.signal;
+        f.register(w,'inspect','legacy');
+        check(!await f.list(),'legacy image inspection must stay hidden');
+        f.register(w,'inspect-size-v1','binding');
+        const list=await f.list();
+        check(list.commands.length===1&&!JSON.stringify(list).includes('private'),'opaque offer');
+        f.entries[1].documentToken='replacement';
+        check((await f.run(list,{})).error&&!f.approvals.length,'no changed preview');
+        for(const key of ['minimized','rolled','workspace']){
+          const offer=await f.list(),previous=w[key];
+          w[key]=key==='workspace'?2:true;render();
+          check(!await f.list(),'hidden target');
+          w[key]=previous;render();
+          check((await f.run(offer,{})).error&&!f.approvals.length,'no restored grant');
+        }
+        const paused=await f.list();
+        d.active=w.id;render();d.active=chat.id;render();
+        check((await f.run(paused,{})).error&&!f.approvals.length,'chat left foreground');
+        const before=await f.list();
+        grant.abort();
+        f.context.guardSignal=new AbortController().signal;
+        check((await f.run(before,{})).error&&!f.approvals.length,'old turn');
+        f.approved=true;
+        f.result={width:420,height:30,dirty:true,path:'/private.png',fileNotice:'private'};
+        const fresh=await f.list();
+        const result=await f.run(fresh,{});
+        check(result.width===420&&result.height===30&&result.dirty&&Object.keys(result).length===3,
+          'strict metadata only');
+        const review=f.approvals[0];
+        check(review.requireTrustedClick&&review.review.rows[0][1]==='/private.png','local trusted preview');
+        check((await f.run(fresh,{})).error&&f.approvals.length===1,'no replay');
+        f.session.public.kind='anonymous';
+        check(!await f.list(),'no guest sharing');
+        f.controller.abort();
+      }
+    }""")
     assert not errors, errors
     browser.close()
     print('PASS lazy registration, reuse, stale targets, consent, revocation, cancellation and safe closure')

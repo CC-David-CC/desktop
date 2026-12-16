@@ -858,6 +858,8 @@ class Desktop {
       const changed=win&&(win.editorState!==w.editor||(w.app==='files'&&(win.fileGateway!==fileGateway||win.fileOwner!==signedInSubject())));
       if(changed){disposePublicAppView(win,'View replaced');win.remove();win=null;}
       if(!win){this.renderWindow(w);win=this.root.querySelector('[data-window="'+w.id+'"]');win.editorState=w.editor;win.fileGateway=fileGateway;win.fileStorage=w.storage||'guest';win.fileOwner=signedInSubject();}
+      // Retire guarded offers even after minimize/restore or workspace A → B → A.
+      if(typeof recordReviewVisibility==='function')recordReviewVisibility(this,w);
       win.hidden=w.workspace!==this.current||!!w.minimized||(this.singleApp&&this.active!==w.id);
       const caption=win.querySelector('.window-caption');
       const control=caption?.querySelector('[data-location-control]');
