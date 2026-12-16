@@ -57,6 +57,7 @@ function publicAppContent(id,desktop,w){
       }
       if(!placeholder.isConnected||desktop&&!desktop.windows.includes(w))return;
       const host=publicAppHost(desktop,w,id);
+      if(id==='assistant')host.assistantEditor=assistantEditor;
       if(id==='ai-chat'||id==='open-webui')host.chatAssistantBar=chatAssistantBar;
       if(id==='files'&&enabledApp('ai-chat'))host.askAIChat=(owner,path,digest)=>{
         if(!owner||owner!==signedInSubject()||host.signal.aborted)return false;
@@ -592,11 +593,24 @@ function chatAssistantBar(host,ctx,valid,resource,selection) {
   const list=make('datalist');list.id='chat-apps-'+crypto.randomUUID();input.setAttribute('list',list.id);
   input.onfocus=()=>list.replaceChildren(...[...apps().values()].sort().map(name=>new Option(name,name)));
   input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();void launch(input.value);}};
-  const dialog=make('dialog');dialog.className='codi-confirm-dialog';
+  const inspect=assistantEditor(host,ctx,valid,resource,selection,bar);
+  bar.title='In chat, use /open Calculator, /calculate 6*7, /files or /weather London.';
+  bar.append(textButton('Assistant',()=>inspect().catch(()=>notice.textContent='Could not load assistant settings.')),input,list,textButton('Open',()=>launch(input.value)),notice);
+  return bar;
+}
+
+// Keep the account editor identical in both chat dialogs and the desktop window.
+function assistantEditor(host,ctx,valid,resource,selection,bar,panel){
+  const inline=!!panel;
+  const dialog=panel||make('dialog');
+  if(!inline){dialog.className='codi-confirm-dialog';
   dialog.style.cssText='width:min(32rem,90vw);max-height:80vh;overflow:auto';
   host.signal.addEventListener('abort',()=>dialog.remove(),{once:true});
+  }
   let state,selected={},options;
+  const status=make('p');status.setAttribute('role','status');
   async function inspect(){
+    if(inline)return update();
     selected=await selection();
     if(!valid())return;
     options=await ctx.files.request('assistant-options',{resource,thread:selected.thread||'default'});
@@ -608,7 +622,8 @@ function chatAssistantBar(host,ctx,valid,resource,selection) {
       const result=await ctx.files.request(operation,{resource,revision:state?.revision,...data});
       if(!valid())return;
       state=result;render();
-    }catch(error){if(valid())(dialog.open?dialog:bar).append(make('p','',error.message));}
+      status.textContent=operation==='assistant-read'?'':'Saved for both chats.';
+    }catch(error){if(valid()){status.textContent=error.message;(inline||dialog.open?dialog:bar).prepend(status);}}
   }
   function field(label,value,limit){
     const wrapper=make('label','',label),control=make(limit>80?'textarea':'input');
@@ -621,7 +636,8 @@ function chatAssistantBar(host,ctx,valid,resource,selection) {
         signal:host.signal,requireTrustedClick:true}))await update('assistant-remember',{text,...(index===undefined?{}:{index}),confirmed:true});
   }
   function render(){
-    dialog.replaceChildren(textButton('Close',()=>dialog.close()),make('h2','','Assistant for both chats'));
+    if(inline)dialog.replaceChildren(status,make('h3','','Shared profile'));
+    else dialog.replaceChildren(textButton('Close',()=>dialog.close()),make('h2','','Assistant for both chats'),status);
     if(options){
       dialog.append(make('h3','',selected.thread?'This conversation':'Defaults for this chat app'));
       for(const [key,title] of [['preferences','Use saved profile, memories and skills'],['search','Search attached documents with OpenViking']]){
@@ -655,10 +671,9 @@ function chatAssistantBar(host,ctx,valid,resource,selection) {
     }
     const command=field('New command (e.g. /brief)','',32),prompt=field('Prompt','',2000);
     dialog.append(textButton('Create command',()=>update('assistant-skill',{name:command.value,text:prompt.value})));
+    if(inline)return;
     if(!dialog.isConnected)document.body.append(dialog);
     if(!dialog.open)dialog.showModal();
   }
-  bar.title='In chat, use /open Calculator, /calculate 6*7, /files or /weather London.';
-  bar.append(textButton('Assistant',()=>inspect().catch(()=>notice.textContent='Could not load assistant settings.')),input,list,textButton('Open',()=>launch(input.value)),notice);
-  return bar;
+  return inspect;
 }
