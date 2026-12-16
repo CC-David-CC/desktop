@@ -1125,10 +1125,96 @@ class Desktop {
     if(view?.focus){w.focusWhenReady=false;view.focus();}
     return w;
   }
-  openAccountFile(app,resource,{matchAppOnly=false}={}){
+  registerTextReview(w,review,signal){
+    if(w.app!=='text'||!this.windows.includes(w)||signal.aborted)return;
+    const handlers=this.textReviews??=new WeakMap();
+    handlers.set(w,review);
+    signal.addEventListener('abort',()=>{if(handlers.get(w)===review)handlers.delete(w);},{once:true});
+  }
+  // Files passes an opaque signal straight from the command registry. Never
+  // accept a window or a pairing target from serialized command arguments.
+  async reviewTextFile(file,owner,launch){
+    const signal=file.commandSignal,permit=assistantFileOpens.get(signal);
+    const valid=()=>permit&&permit.desktop===this&&!permit.used&&!signal.aborted&&
+      assistantFileOpens.get(signal)===permit&&permit.fileReady()&&permit.owner===owner&&
+      workspaceOwner()===owner&&permit.path===file.path&&/\.txt$/i.test(file.path)&&enabledApp('text');
+    if(!valid()||!await permit.verified()||!valid())throw new DOMException('Review expired.','AbortError');
+    const resource={owner,path:file.path};
+    const location=this.accountFileLocation(resource,'text');
+    if(location){
+      const {desktop,w}=location;
+      const node=()=>desktop.root.querySelector('[data-window="'+w.id+'"]')?.appView;
+      const view=node(),binding=w.launchContext;
+      const ready=()=>valid()&&desktop.windows.includes(w)&&node()===view&&w.ownerSub===owner&&
+        w.launchContext?.path===file.path&&!w.closePending;
+      if(!view?.inspect||!ready())throw Error('Text is opening.');
+      const state=await view.inspect();
+      if(!state||state.disposed||state.loading||state.busy||state.path!==file.path||
+          (!state.loaded&&!state.loadError)||!ready()||w.launchContext!==binding)throw Error('Text is busy.');
+      if(!state.loaded&&!launch)return null;
+      if(!await permit.verified()||!ready()||w.launchContext!==binding)throw new DOMException('Review expired.','AbortError');
+      const review=desktop.textReviews?.get(w);
+      let status;
+      if(review)status=await review({path:file.path,sha256:file.sha256,...accountRevision(file)});
+      else if(state.loaded&&state.revision===file.sha256&&
+        (!file.acceptedRevision||binding.acceptedRevision===file.acceptedRevision))status='activated';
+      if(!['activated','stale','opened'].includes(status)||!ready()||!await permit.verified()||!ready())throw Error('Text changed during review.');
+      const latest=await view.inspect();
+      if(!latest?.loaded||latest.loading||latest.loadError||latest.disposed||latest.path!==file.path||
+          (status!=='stale'&&(latest.revision!==file.sha256||
+          file.acceptedRevision&&w.launchContext.acceptedRevision!==file.acceptedRevision))||!ready())throw Error('Review the file in Text.');
+      if(this.activateAccountFile(resource,'text')!==w)throw Error('Text window changed.');
+      permit.used=status;
+      return w;
+    }
+    if(launch!==true)return null;
+    permit.used='opened';
+    const {origin,files}=permit;
+    const beside=this.active===origin.id||this.active===files.id&&!this.singleApp&&!this.mobile&&
+      this.workWidth()>=1100&&this.viewport.clientHeight>=480?origin:undefined;
+    const w=this.openAccountFile('text',{...resource,sha256:file.sha256,...accountRevision(file)},
+      {matchAppOnly:true,beside,source:files});
+    // A window can be visible before Text has read and verified the file.
+    // Leave the user's window intact if the command expires while it loads.
+    const view=()=>this.root.querySelector('[data-window="'+w.id+'"]')?.appView;
+    const validWindow=()=>!signal.aborted&&assistantFileOpens.get(signal)===permit&&
+      this.windows.includes(w)&&w.ownerSub===owner&&workspaceOwner()===owner&&
+      w.workspace===this.current&&!w.minimized&&!w.rolled&&w.launchContext?.path===file.path&&
+      w.launchContext.sha256===file.sha256&&(!file.acceptedRevision||w.launchContext.acceptedRevision===file.acceptedRevision);
+    let timer,aborted;
+    try{
+      const loaded=new Promise((resolve,reject)=>{
+        let mounted;
+        aborted=()=>reject(new DOMException('Text review expired.','AbortError'));
+        signal.addEventListener('abort',aborted,{once:true});
+        const until=performance.now()+30000;
+        const check=()=>{
+          if(!validWindow()||performance.now()>=until||mounted&&view()!==mounted)return aborted();
+          if(mounted||!(mounted=view()))return;
+          Promise.resolve(mounted.ready).then(async()=>{
+            if(!validWindow()||view()!==mounted)return aborted();
+            const state=await mounted.inspect();
+            if(!state?.loaded||state.disposed||state.loadError||state.path!==file.path||
+                state.revision!==file.sha256||!validWindow()||view()!==mounted)return aborted();
+            resolve();
+          }).catch(reject);
+        };
+        timer=setInterval(check,50);
+        check();
+      });
+      await loaded;
+      if(!await permit.verified()||!validWindow())throw new DOMException('Review expired.','AbortError');
+      return w;
+    }finally{
+      clearInterval(timer);
+      signal.removeEventListener('abort',aborted);
+    }
+  }
+  openAccountFile(app,resource,{matchAppOnly=false,beside,source}={}){
     if(!Object.hasOwn(accountDocumentNames,app)||!enabledApp(app)||!workspaceOwner()||resource.owner!==workspaceOwner()||typeof resource.path!=='string'||resource.path.startsWith('/')||resource.path.split('/').some(p=>!p||p==='.'||p==='..')||!/^[0-9a-f]{64}$/.test(resource.sha256))throw Error('An exact account file is required.');
     const existing=this.activateAccountFile(resource,matchAppOnly?app:null);if(existing)return existing;
-    const w=this.launch(app,resource.path.split('/').pop()+' — '+accountDocumentNames[app]);
+    const w=this.launch(app,resource.path.split('/').pop()+' — '+accountDocumentNames[app],undefined,beside,source);
+    if(!w)throw Error('Window changed before opening.');
     w.launchContext=Object.freeze({version:1,storage:'account',path:resource.path,sha256:resource.sha256,...accountRevision(resource),owner:resource.owner});w.ownerSub=resource.owner;this.saveLayout();return w;
   }
   openPdfPreview(owner,bytes,name){
@@ -1154,6 +1240,11 @@ class Desktop {
       delete origin.restore;
       delete origin.tileSlot;
       origin.tileSide=side;
+    }else if(this.companions){
+      // Files and its newly opened editor share a restoration record.
+      const prior=this.windows.find(w=>this.companions.get(w)?.origin===origin&&
+        this.companions.get(w).side===side);
+      if(prior)this.companions.set(child,this.companions.get(prior));
     }
     delete child.restore;
     child.tileSide=right?'left':'right';
@@ -1164,6 +1255,7 @@ class Desktop {
     const placement=this.companions?.get(child);
     if(!placement)return;
     this.companions.delete(child);
+    if(this.windows.some(w=>this.companions.get(w)===placement))return;
     const {origin,side,previous}=placement;
     // A manual move or resize takes precedence over automatic restoration.
     if(!this.windows.includes(origin)||origin.workspace!==child.workspace||origin.tileSide!==side||
@@ -1171,9 +1263,11 @@ class Desktop {
     delete origin.tileSide;
     Object.assign(origin,previous);
   }
-  launch(app,title,recordContext,beside) {
+  launch(app,title,recordContext,beside,source) {
     // A delayed tool request must not disturb a different foreground app.
-    if(beside&&(this.active!==beside.id||!this.windows.includes(beside)||beside.workspace!==this.current||
+    const fromFiles=app==='text'&&source?.app==='files'&&this.active===source.id&&
+      this.windows.includes(source)&&source.workspace===this.current&&!source.minimized&&!source.rolled&&accountWindow(source);
+    if(beside&&((this.active!==beside.id&&!fromFiles)||!this.windows.includes(beside)||beside.workspace!==this.current||
        beside.minimized||beside.rolled||!accountWindow(beside)))return null;
     if(!enabledApp(app)){feedback('This app is not enabled in this test release.');return null;}
     if(app==='motion-studio'&&!signedInSubject()){feedback('Sign in to use Motion Studio.');return null;}
@@ -1211,6 +1305,7 @@ class Desktop {
     const paired=beside&&this.placeCompanion(beside,w);
     this.windows.push(w);
     if(!paired)this.active=w.id;
+    else if(fromFiles)this.active=beside.id;
     this.closePopups();this.render();return w;
   }
   cancelPendingAppFocus(){
@@ -1482,13 +1577,63 @@ class Desktop {
     anchor.setAttribute('aria-expanded','true');
     popup.firstElementChild.focus({preventScroll:true});
   }
+  focusWindowInPlace(w,win){
+    if(this.active===w.id)return;
+    this.active=w.id;
+    this.root.querySelectorAll('.window.focused').forEach(n=>n.classList.remove('focused'));
+    win.classList.add('focused');
+    this.root.querySelectorAll('.task').forEach(n=>{
+      const active=n.dataset.app===w.app;
+      n.classList.toggle('active',active);
+      n.setAttribute('aria-pressed',String(active));
+    });
+  }
+  // Pointer events inside an iframe never bubble to the parent window. A
+  // trusted boundary event (also generated for taps) or keyboard traversal
+  // must match the browser's actual focus transition into this chat frame.
+  trackChatFrameFocus(w,bar,valid,signal){
+    if(!['ai-chat','open-webui'].includes(w?.app))return;
+    const opts={signal,capture:true};
+    let pointer,tab;
+    const reset=()=>{pointer=tab=null;};
+    window.addEventListener('pointerdown',reset,opts);
+    window.addEventListener('mouseover',event=>{
+      if(!event.isTrusted)return;
+      reset();
+      const frame=event.target;
+      if(frame instanceof HTMLIFrameElement&&frame.parentElement===bar.parentElement){
+        pointer={frame,x:event.clientX,y:event.clientY};
+      }
+    },opts);
+    window.addEventListener('keydown',event=>{
+      if(!event.isTrusted)return;
+      reset();
+      if(event.key==='Tab'&&!event.ctrlKey&&!event.altKey&&!event.metaKey)tab={event,at:performance.now()};
+    },opts);
+    window.addEventListener('keyup',reset,opts);
+    window.addEventListener('blur',event=>{
+      const frame=document.activeElement,hit=pointer,key=tab;
+      reset();
+      if(!event.isTrusted||this.active===w.id||document.hidden||document.querySelector('dialog[open]')||
+         !(frame instanceof HTMLIFrameElement)||!bar.isConnected||frame.parentElement!==bar.parentElement||
+         !this.windows.includes(w)||this.current!==w.workspace||w.minimized||w.rolled||!valid())return;
+      const win=bar.closest('.window[data-window]');
+      if(!win||win.dataset.window!==String(w.id)||!this.root.contains(win)||win.hidden||win.inert||
+         !frame.getClientRects().length)return;
+      const keyboard=key&&!key.event.defaultPrevented&&performance.now()-key.at<1000;
+      if(!keyboard&&(!navigator.userActivation?.isActive||hit?.frame!==frame||
+          document.elementFromPoint(hit.x,hit.y)!==frame))return;
+      // Do not move focus, re-render the iframe, issue a command or change access.
+      this.focusWindowInPlace(w,win);
+    },{signal});
+  }
   renderWindow(w) {
     this.bindDocumentTitle(w);
     this.fitWindow(w);
     const win=make('section','window'+(this.active===w.id?' focused':'')+(w.rolled?' rolled':''));
     win.dataset.window=w.id;win.dataset.appId=w.app;win.setAttribute('aria-label',displayedWindowTitle(w));win.style.left=w.x+'px';win.style.top=w.y+'px';
     win.style.width=w.w+'px';win.style.height=(w.rolled?this.config.titleHeight+reference.frameBorderBottom:w.h)+'px';
-    win.addEventListener('pointerdown',()=>{if(this.active!==w.id){this.active=w.id;this.root.querySelectorAll('.window.focused').forEach(n=>n.classList.remove('focused'));win.classList.add('focused');this.root.querySelectorAll('.task').forEach(n=>{const active=n.dataset.app===w.app;n.classList.toggle('active',active);n.setAttribute('aria-pressed',String(active));});}});
+    win.addEventListener('pointerdown',()=>this.focusWindowInPlace(w,win));
     const caption=make('div','window-caption');caption.append(appIcon(w.app),make('span','caption-text',displayedWindowTitle(w)));
     const controls=make('div','window-controls');
     const actions=[
