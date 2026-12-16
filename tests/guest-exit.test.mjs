@@ -19,7 +19,7 @@ function fixture(kind='anonymous') {
     activateWindow(w){this.active=w.id;w.minimized=false;},launch(app){this.windows.push({app,id:5});return this.windows.at(-1);}};
   const tracker={changed:()=>false,quiesce(){},dispose(){}};
   const state={
-    currentSession:session,sessionEnding:false,accountTransition:false,guestPromotion:null,
+    locationSession(){},currentSession:session,sessionEnding:false,accountTransition:false,guestPromotion:null,
     temporaryWorkspaces,storage:{createTemporaryFiles:()=>({files,mirror:{subscribe(listener){mutate=listener;}}})},
     surfaces:new Map([['Desktop',desktop]]),window:{addEventListener(name,fn){this[name]=fn;}},
     document:{activeElement:null},enabledApp:id=>id==='files',accountWindow:w=>!w.invalid,

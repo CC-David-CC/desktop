@@ -206,7 +206,7 @@ function signInFixture(){
     logoutAccountSession:async value=>{changes.push('logout '+value.public.sub);},
     accountServices:{UserFiles:class{constructor(){return account;}}},
     v86Instance:null,terminalSessions:new Map(),stopGuest(){},closeAccountMirror(){},closeBrowserSourcePages(){},
-    sessionViews:s=>s,refreshPreviewApps(){},startMirror(){},loadAccountPanelPins(){},identityConfig:null,feedback(){},
+    sessionViews:s=>s,locationSession(){},refreshPreviewApps(){},startMirror(){},loadAccountPanelPins(){},identityConfig:null,feedback(){},
     confirmDesktop:async(message,details)=>{
       assert.ok(details.requireTrustedClick);
       assert.equal(details.confirmLabel,'Keep both');

@@ -48,6 +48,41 @@ let resolution = [innerWidth,innerHeight], hitboxes = false;
 const surfaces = new Map();
 const models = new Map();
 let currentSession = null;
+let locationService, locationReady;
+function updateLocationControl(control){
+  const active=locationService?.active()===true;
+  control.hidden=!locationService||(control.dataset.locationControl==='phone'&&!active);
+  control.style.display=control.hidden?"none":"";
+  control.textContent=active?'Location on':'Location';
+  control.title=active?'Location is on. Review apps or turn off.':'Location settings';
+  control.setAttribute('aria-label',control.title);
+  control.style.backgroundColor=active?'#115e59':'';
+  control.style.color=active?'white':'';
+}
+function locationControl(phone=false){
+  const control=button('Location settings',event=>{
+    if(event.isTrusted)locationService?.settings();
+  });
+  control.dataset.locationControl=phone?'phone':'panel';
+  control.style.cssText='font:600 10px/1.2 sans-serif;white-space:normal;max-width:4rem;flex:none;padding:3px';
+  control.setAttribute('aria-haspopup','dialog');
+  updateLocationControl(control);
+  return control;
+}
+function locationSession(session){
+  locationService?.dispose();
+  locationService=undefined;
+  const changed=()=>document.querySelectorAll('[data-location-control]').forEach(updateLocationControl);
+  changed();
+  if(!session)return;
+  locationReady=import('./assets/desktop/browser-location.mjs').then(({createLocationService})=>{
+    const valid=()=>session===currentSession;
+    if(!valid())return;
+    locationService=createLocationService({valid,confirm:confirmDesktop,changed});
+    changed();
+    return locationService;
+  }).catch(()=>undefined);
+}
 let identityConfig = null;
 let accountServices = null;
 let panelPins = null;
@@ -646,6 +681,7 @@ function visibleMenuEntries(entries, signedIn) {
 }
 function applicationName(app,fallback=app){return applicationDisplayNames[app]?.[1]||fallback;}
 function displayedWindowTitle(w){
+  if((w.app==='weather'||w.app==='weather-maps')&&w.placeLabel)return w.placeLabel+' — '+applicationName(w.app);
   if(w.app==='files' && w.filesFolder)return w.filesFolder+' — '+applicationName('files','Files');
   if(w.catalogTitle)return w.catalogTitle+' — '+applicationName(w.app,accountDocumentNames[w.app]);
   const entry=applicationDisplayNames[w.app];if(!entry)return w.title;
@@ -820,6 +856,10 @@ class Desktop {
       if(changed){disposePublicAppView(win,'View replaced');win.remove();win=null;}
       if(!win){this.renderWindow(w);win=this.root.querySelector('[data-window="'+w.id+'"]');win.editorState=w.editor;win.fileGateway=fileGateway;win.fileStorage=w.storage||'guest';win.fileOwner=signedInSubject();}
       win.hidden=w.workspace!==this.current||!!w.minimized||(this.singleApp&&this.active!==w.id);
+      const caption=win.querySelector('.window-caption');
+      const control=caption?.querySelector('[data-location-control]');
+      if(this.phoneApp && !control)caption?.insertBefore(locationControl(true),caption.querySelector('.window-controls'));
+      else if(!this.phoneApp)control?.remove();
       if(previewApps.has(w.app))win.inert=!previewEnabled(w.app);
       win.classList.toggle('focused',this.active===w.id);win.classList.toggle('rolled',!this.singleApp&&!!w.rolled);
       win.querySelector('.caption-text').textContent=displayedWindowTitle(w);win.setAttribute('aria-label',displayedWindowTitle(w));
@@ -881,6 +921,7 @@ class Desktop {
     const tray=(key,label,type)=>{const b=button(label,()=>{this.closePopups();this.showStatus(type,b);},'tray-button');b.append(icon(key));p.append(b);};
     const workspaces=button('Workspaces',()=>{const open=this.root.querySelector('.status-popup[data-status-type="workspaces"]');this.closePopups();if(!open)this.showStatus('workspaces',workspaces);},'tray-button workspace-toggle');
     workspaces.title='Workspaces';workspaces.append(icon('network'),make('span','workspace-current',String(this.current+1)));p.append(workspaces);
+    p.append(locationControl());
     if(c.volumeButton)tray('volume','Volume','volume');
     const clock=button('Date and time',()=>{const open=this.root.querySelector('.status-popup[data-status-type="clock"]');this.closePopups();if(!open)this.showStatus('clock',clock);},'clock');
     clock.textContent=compactDate(new Date());p.append(clock);
@@ -1784,6 +1825,7 @@ async function initializeSession(){
   const session=await restoreOrStartGuestSession();
   sessionViews(session);
   currentSession=session;
+  locationSession(currentSession);
   await refreshPreviewApps();
   loadAccountPanelPins();
   // This release uses the shared server-authoritative account file service.
@@ -1935,6 +1977,7 @@ async function changeAccount(mode,username='',password='',stillWanted=()=>true,o
     }
     // Let abort handlers terminate their workers before installing the next session.
     closeAccountMirror({suspend:true});await Promise.resolve();closeBrowserSourcePages();currentSession=sessionViews(next);
+    locationSession(currentSession);
     await refreshPreviewApps();
     startMirror();
     loadAccountPanelPins();
@@ -2280,7 +2323,7 @@ async function endSession(){
   closeAccountMirror({suspend:true});await Promise.resolve();desktopLifecycle?.stop();desktopLifecycle=null;
   clearInterval(identityTimer);
   stopGuest();
-  currentSession=null;feedback('Signing out…');location.reload();
+  locationSession(null);currentSession=null;feedback('Signing out…');location.reload();
   }finally{
     for(const desktop of surfaces.values())desktop.root.inert=false;
     approved?.tracker.dispose();
@@ -2301,7 +2344,7 @@ async function initializeWithRecovery(){
   }catch(error){
     clearInterval(identityTimer);identityTimer=null;
     // A local startup retry does not end the remembered account session shared by other tabs.
-    currentSession=null;
+    locationSession(null);currentSession=null;
     feedback('Waiting for server: '+error.message);
     if(!bootRecovery){
       try{const {startLifecycle}=await import('./assets/desktop/lifecycle.mjs'),base=new URL('.',document.baseURI).pathname.replace(/\/$/,'');bootRecovery=startLifecycle({config:{identity:{apiBase:base+'/api/v1'},desktopLifecycle:{version:'codi-desktop-lifecycle/1',statusPath:base+'/api/v1/desktop-status'}},roots:()=>[document.querySelector('#previews'),document.querySelector('#voice-control')],getGuestLink:()=>false,hasRunningGuest:()=>false,initiallyDisconnected:true});}

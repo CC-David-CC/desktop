@@ -71,7 +71,32 @@ function publicAppContent(id,desktop,w){
       if(desktopAgentOperations)host.registerAgentView=desktopAgentOperations.register;
       try{const registry=await publicCommandRegistry(),owner=w.ownerSub||signedInSubject();if(owner)host.commands=registry.scope({windowId:String(w.id),appId:id,owner,isOpen:()=>desktop.windows.includes(w)});}catch(error){console.error('App command service unavailable',error);}
       if(!placeholder.isConnected||desktop&&!desktop.windows.includes(w))return;
-      instance=loader.mountApp(module,host);const body=instance.element;
+      let entry=module;
+      if(id==='weather'||id==='weather-maps'){
+        const service=await locationReady;
+        if(currentSession!==session||!placeholder.isConnected||!desktop.windows.includes(w))return;
+        entry={mount(mounted){
+          const unavailable=()=>({code:2,message:'Location unavailable. Select a place manually.'});
+          const location=service?.consumer(id,mounted.signal)??{
+            watch(_fix,error){queueMicrotask(()=>error?.(unavailable()));return ()=>{};},
+            requestOnce(){return Promise.reject(unavailable());}
+          };
+          const setTitle=label=>{
+            if(mounted.signal.aborted||session!==currentSession||!desktop.windows.includes(w))return;
+            // Never serialize a location label into the saved layout.
+            w.placeLabel=typeof label==='string'?label.trim().slice(0,160):'';
+            const win=desktop.root.querySelector('[data-window="'+w.id+'"]');
+            if(win){
+              const title=displayedWindowTitle(w);
+              win.querySelector('.caption-text').textContent=title;
+              win.setAttribute('aria-label',title);
+            }
+          };
+          mounted.signal.addEventListener('abort',()=>{delete w.placeLabel;},{once:true});
+          return module.mount({...mounted,location,setTitle});
+        }};
+      }
+      instance=loader.mountApp(entry,host);const body=instance.element;
       if(!placeholder.isConnected||desktop&&!desktop.windows.includes(w)){instance.dispose('View removed during mount');return;}
       if(!(body instanceof HTMLElement)||!body.classList.contains('window-content'))throw Error('Invalid app view');
       placeholder.replaceWith(body);applyScreenKeyboardPolicy(body);
@@ -524,7 +549,7 @@ function chatAssistantBar(host,ctx,valid,resource,selection) {
     if(valid())visit(visibleMenuEntries(desktopMenu,true));
     return result;
   };
-  let actions=new AbortController();
+  let actions=new AbortController(),weatherCommands;
   const actionSignal=()=>AbortSignal.any([host.signal,actions.signal]);
   async function launch(query,signal=actionSignal(),beside){
     const requested=query.trim().toLowerCase().replace(/^\/?(?:please )?(?:open|launch|start)\s+/,'');
@@ -547,26 +572,32 @@ function chatAssistantBar(host,ctx,valid,resource,selection) {
     if(action==='open')return launch(argument,signal);
     try{
       if(action==='weather'){
-        if(!enabledApp('weather')||argument.length<2)throw Error('Choose a city for Weather.');
-        const get=async(route,params)=>{
-          const response=await fetch('/services/weather/'+route+'?'+new URLSearchParams(params),{signal});
-          if(!response.ok)throw Error('Weather is unavailable.');
-          return response.json();
-        };
-        if(!await confirmDesktop('Send “'+argument+'” to WebOS Weather to find matching places?',
-          {signal,requireTrustedClick:true,confirmLabel:'Search places'})||(signal.aborted||!valid()))return;
-        const {results}=await get('places',{q:argument,count:5});
-        if((signal.aborted||!valid()))return;
-        if(!results.length)throw Error('City not found. Check the spelling.');
-        const city=results[0];
-        const name=[city.name,city.countryCode].filter(Boolean).join(', ');
-        if(!await confirmDesktop('Look up weather for '+name+' ('+city.lat+', '+city.lon+')?',
-            {signal,requireTrustedClick:true,confirmLabel:'Get weather'})||(signal.aborted||!valid()))return;
-        const result=await get('weather',{lat:city.lat,lon:city.lon});
-        if((signal.aborted||!valid()))return;
-        const now=result.current;
-        notice.textContent=[name,result.freshness.stale?'Cached, may be outdated':now.source,
-          now.time,now.summary,now.temperature==null?'':now.temperature+' °C',result.provider].filter(Boolean).join(' · ');
+        if(!enabledApp('weather')||argument.length<2||argument.length>120)throw Error('Choose a city for Weather.');
+        const target=await selection();
+        if(!target||!Object.hasOwn(target,'thread')||!valid()||signal.aborted)return;
+        const {thread}=target;
+        if(thread!==undefined&&!/^[a-f0-9-]{36}$/i.test(thread))throw Error('Open a conversation first.');
+        weatherCommands??=host.assistantCommands(async context=>{
+          const same=async()=>valid()&&!context.signal.aborted&&(await selection()).thread===context.thread;
+          if(!await same())return null;
+          const policy=await ctx.files.request('assistant-tools',{resource,thread:context.thread||'default'});
+          if(!policy?.revision||!await same())return null;
+          return {applications:policy.applications,key:JSON.stringify([context.thread,policy.revision])};
+        });
+        const context={thread,signal};
+        const list=await weatherCommands('list',null,context);
+        if(signal.aborted||!valid())return;
+        const options=list?.commands.map((c,index)=>({...c,index})).filter(c=>c.appId==='weather'&&c.id==='forecast')||[];
+        if(!options.length)throw Error('Allow app commands in Assistant > Browser tools. If Weather is already open, bring it into view.');
+        if(options.length!==1)throw Error('Choose one Weather window and close the others first.');
+        const result=await weatherCommands('execute',{id:list.id,index:options[0].index,args:{city:argument}},context);
+        if(signal.aborted||!valid())return;
+        if(result?.choices)notice.textContent='Choose a place with /weather followed by its full name: '+result.choices.join(' · ');
+        else if(result?.current){
+          const now=result.current;
+          notice.textContent=[result.place,result.stale?'Cached, may be outdated':'',now.time,now.summary,
+            now.temperatureC==null?'':now.temperatureC+' °C',result.provider].filter(Boolean).join(' · ');
+        }else notice.textContent=result?.error||'Weather request cancelled.';
         return;
       }
       const [app,id,args]=action==='files'?['files','inspect-folder',{}]:
@@ -749,7 +780,7 @@ function browserTools(ctx,resource,thread,same){
       let policy=await ctx.files.request('assistant-tools',params);
       if(!await same())throw Error();
       status.textContent='';
-      for(const [key,title] of [['calculator','Allow Calculator automatically'],['applications','Offer open app commands with confirmation']]){
+      for(const [key,title] of [['calculator','Allow Calculator automatically'],['applications','Ask before using app commands, including Weather']]){
         const label=make('label'),box=make('input');box.type='checkbox';box.checked=policy[key];
         label.style.display='block';label.append(box,document.createTextNode(' '+title));body.append(label);
         box.onchange=async()=>{
@@ -764,7 +795,7 @@ function browserTools(ctx,resource,thread,same){
           finally{busy=false;}
         };
       }
-      body.append(make('small','','Only supported commands in open windows are available. Turn off to revoke. No server access.'));
+      body.append(make('small','','Calculator and Weather can open beside your chat. Plots and forecasts need confirmation. Other commands use open windows. Turn off to revoke access.'));
       body.disabled=false;
     }catch{status.textContent='Tool access unavailable. Reopen settings.';}
     finally{busy=false;}
@@ -774,6 +805,7 @@ function browserTools(ctx,resource,thread,same){
 
 // A calculator still opening for one invocation cannot be borrowed by a second.
 const assistantOpeningWindows=new WeakSet();
+const assistantWeatherRequests=new WeakSet();
 
 // Called on the mounted chat host. The socket gets opaque list IDs, never document tokens.
 function assistantCommands(scope){
@@ -786,7 +818,9 @@ function assistantCommands(scope){
   const allowed=(c,p)=>calculator(c)?p.calculator===true:p.applications===true;
   const target=c=>desktop.windows.find(w=>String(w.id)===c.windowId && w.app===c.appId &&
     (!w.ownerSub||w.ownerSub===owner));
-  const available=()=>enabledApp('calculator') && !desktop.windows.some(w=>w.app==='calculator');
+  const forecast=c=>c.appId==='weather'&&c.id==='forecast';
+  const available=app=>enabledApp(app) && !desktop.windows.some(w=>w.app===app);
+  const visible=w=>w&&!w.minimized&&!w.rolled&&w.workspace===desktop.current&&(!desktop.singleApp||desktop.active===w.id);
   const expired={error:'Desktop command expired. Request a fresh list.'};
   host.signal.addEventListener('abort',()=>snapshots.clear(),{once:true});
 
@@ -796,7 +830,7 @@ function assistantCommands(scope){
     const stop=new AbortController();
     const signal=AbortSignal.any([host.signal,stop.signal,...(context.signal?[context.signal]:[])]);
     const current=()=>!signal.aborted && live() && window.codiDesktopCommands===registry;
-    let progress,owned,touched=false,dispatched=false;
+    let progress,owned,touched=false,dispatched=false,weatherPending=false,launchRecord;
     const events=new AbortController();
     window.addEventListener('webos:assistant-tools-changed',()=>stop.abort(),{signal:events.signal});
     const cancelled=new Promise(resolve=>signal.addEventListener('abort',()=>resolve(null),
@@ -808,7 +842,13 @@ function assistantCommands(scope){
         const p=await policy();
         if(!current()||!p?.key)return null;
         const commands=registry.list().filter(c=>target(c)&&!assistantOpeningWindows.has(target(c))&&allowed(c,p));
-        if(p.calculator===true&&available()){
+        if(p.applications===true&&available('weather')){
+          commands.push({appId:'weather',windowId:'new',id:'forecast',
+            description:'Show Weather for a named city or visible saved place. Ask the user to choose when multiple labels are returned.',
+            parameters:{type:'object',properties:{city:{type:'string',minLength:2,maxLength:120}},
+              required:['city'],additionalProperties:false}});
+        }
+        if(p.calculator===true&&available('calculator')){
           commands.push({appId:'calculator',windowId:'new',id:'calculate',
             description:'Calculate an expression in this calculator window.',
             parameters:{type:'object',required:['expression'],properties:{
@@ -835,6 +875,9 @@ function assistantCommands(scope){
       if(calculator(c)&&(typeof args.expression!=='string'||!args.expression.trim()||
           args.expression.length>1024||Object.keys(args).some(k=>k!=='expression'&&(c.id==='plot'||k!=='unit'))||
           (args.unit!==undefined&&!['radians','degrees'].includes(args.unit))))return {error:'Invalid calculator arguments.'};
+      if(forecast(c)&&(typeof args.city!=='string'||args.city.trim().length<2||args.city.length>120||
+          Object.keys(args).length!==1||!/^.*\p{L}/u.test(args.city)||/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(args.city)))
+        return {error:'Choose a city or a visible saved place.'};
       const verified=async()=>{
         const p=await policy();
         return current() && snapshots.get(list)?.[index]===c && p?.key===c.key && allowed(c,p);
@@ -844,6 +887,20 @@ function assistantCommands(scope){
         item.documentToken===c.documentToken);
       if(!await verified())return null;
       if(assistantOpeningWindows.has(c.window))return expired;
+      if(forecast(c)){
+        if(assistantWeatherRequests.has(desktop))return {error:'A Weather request is already in progress.'};
+        const opening=c.windowId==='new';
+        if(opening?!available('weather'):!bound()||!visible(c.window))return expired;
+        weatherPending=true;
+        assistantWeatherRequests.add(desktop);
+        const destination=opening?'Open Weather':'Use Weather window '+c.windowId;
+        const approved=await wait(host.ui.confirm(destination+' to show the forecast for “'+args.city+'”? '+
+          'Weather may send this place name and the selected forecast area to online weather services. '+
+          'Your saved home stays unchanged.',{title:'Get weather forecast',requireTrustedClick:true,confirmLabel:'Get forecast',signal}));
+        if(!current())return null;
+        if(approved!==true)return {error:'Weather request was not approved.'};
+        if(!await verified())return null;
+      }
 
       progress=make('div','assistant-command-progress');
       progress.style.cssText='position:fixed;bottom:3rem;right:1rem;z-index:2147483646;background:Canvas;color:CanvasText;padding:.6rem;border:1px solid;border-radius:.5rem';
@@ -851,16 +908,17 @@ function assistantCommands(scope){
       label.setAttribute('role','status');
       progress.append(label,textButton('Cancel',()=>stop.abort()));
       desktop.root.append(progress);
-      if(c.windowId==='new'&&calculator(c)){
+      if(c.windowId==='new'&&(calculator(c)||forecast(c))){
         // Never redirect an idle offer to a window opened between discovery and dispatch.
-        if(!available())return expired;
+        if(!available(c.appId))return expired;
         const before=new Set(desktop.windows);
-        const opened=desktop.launch('calculator',undefined,undefined,host.w);
-        if(!opened||before.has(opened)||opened.app!=='calculator'||!desktop.windows.includes(opened))return expired;
+        if(forecast(c))launchRecord=Object.freeze({assistantForecast:true});
+        const opened=desktop.launch(c.appId,undefined,launchRecord,host.w);
+        if(!opened||before.has(opened)||opened.app!==c.appId||!desktop.windows.includes(opened))return expired;
         owned=opened;
         assistantOpeningWindows.add(owned);
         for(const offer of snapshots.get(list)??[]){
-          if(offer.windowId==='new'&&calculator(offer)){
+          if(offer.windowId==='new'&&offer.appId===c.appId){
             offer.windowId=String(owned.id);
             offer.window=owned;
           }
@@ -871,25 +929,25 @@ function assistantCommands(scope){
         for(const type of ['pointerdown','keydown','input','change','drop']){
           desktop.root.addEventListener(type,watch,{capture:true,signal:events.signal});
         }
-        label.textContent='Opening Calculator… ';
+        label.textContent=forecast(c)?'Opening Weather… ':'Opening Calculator… ';
         for(let i=0;i<50&&current()&&!bound()&&target(c)===owned&&!touched;i++){
           await wait(new Promise(resolve=>setTimeout(resolve,100)));
         }
-        label.textContent=c.id==='plot'?'Plotting… ':'Calculating… ';
+        label.textContent=forecast(c)?'Getting forecast… ':c.id==='plot'?'Plotting… ':'Calculating… ';
       }
       if(!current())return null;
       if(!bound()||touched)return expired;
-      if(!automatic(c)){
+      if(!automatic(c)&&!forecast(c)){
         const approved=await wait(host.ui.confirm('Run '+c.id+' in '+c.appId+' (window '+c.windowId+')?',{
           title:'Confirm desktop command',items:[json],requireTrustedClick:true,confirmLabel:'Run',signal}));
         if(!current())return null;
         if(approved!==true)return {error:'Command was not approved.'};
       }
       if(!await verified())return null;
-      if(!bound()||touched)return expired;
+      if(!bound()||touched||(forecast(c)&&!visible(c.window)))return expired;
       if(owned)assistantOpeningWindows.delete(owned);
       dispatched=true;
-      const result=await wait(registry.execute({windowId:c.windowId,command:c.id,args,
+      const result=await wait(registry.execute({windowId:c.windowId,command:c.id,args,signal,
         ...(c.documentToken?{expectedDocumentToken:c.documentToken}:{})}));
       if(!current()||!await verified()||!bound())return null;
       const text=JSON.stringify(result??{done:true});
@@ -897,10 +955,11 @@ function assistantCommands(scope){
     }catch{return null;}
     finally{
       events.abort();
+      if(weatherPending)assistantWeatherRequests.delete(desktop);
       progress?.remove();
       // Dispatch may have committed a result even when the reply was cancelled.
       if(owned&&!touched&&!dispatched&&live()&&desktop.windows.includes(owned)&&
-          !owned.fileContext&&!owned.recordContext&&!owned.expression&&!owned.result&&!owned.lastCalculation&&
+          !owned.fileContext&&(!owned.recordContext||owned.recordContext===launchRecord)&&!owned.expression&&!owned.result&&!owned.lastCalculation&&
           !owned.calculator?.dirty&&!windowHasChanges(owned)){
         try{await desktop.requestWindowClose(owned);}catch{/* A failed close leaves the window intact. */}
       }
