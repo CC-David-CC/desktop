@@ -73,6 +73,7 @@ function publicAppContent(id,desktop,w){
         host.chatAssistantBar=chatAssistantBar;
         host.assistantCommands=assistantCommands;
       }
+      if(id==='files')host.audioReview=signal=>assistantAudioReview(desktop,w,signal);
       if(id==='files'&&enabledApp('ai-chat'))host.askAIChat=(owner,path,digest)=>{
         if(!owner||owner!==signedInSubject()||host.signal.aborted)return false;
         return !!desktop.launch('ai-chat',undefined,{askAIChat:{owner,path,digest}});
@@ -875,6 +876,11 @@ function reserveBlankTurn(session,turn){
 }
 const assistantWeatherRequests=new WeakSet();
 const assistantFileRequests=new WeakSet(),assistantFilePages=new WeakMap(),assistantFileOpens=new WeakMap();
+const assistantAudioReviews=new WeakMap();
+function assistantAudioReview(desktop,w,signal){
+  const item=assistantAudioReviews.get(signal);
+  if(item?.desktop===desktop&&item.files===w&&!signal.aborted&&item.current())return item.review;
+}
 const unsafeFileLabel=/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u;
 function assistantListing(raw,query){
   const {directory,entries,total,revision}=raw;
@@ -1014,6 +1020,7 @@ function assistantCommands(scope){
   const mounted=c=>desktop.root.querySelector('[data-window="'+c.windowId+'"]')?.appView;
   const inspectFiles=c=>c.appId==='files'&&c.id==='inspect-folder';
   const reviewFile=c=>c.appId==='files'&&c.id==='review-open';
+  const convertFile=c=>c.appId==='files'&&c.id==='review-convert';
   const fileScope=p=>p.fileScopeKey||p.key;
   const filePage=(c,p)=>{
     const page=assistantFilePages.get(desktop);
@@ -1059,6 +1066,8 @@ function assistantCommands(scope){
       {once:true,signal:events.signal}));
     const wait=promise=>Promise.race([promise,cancelled]);
     const policy=async()=>current()?wait(scope(context)):null;
+    const audio=context.conversionConsent===1&&context.draft!==true&&context.signal&&
+      typeof context.turn==='string'&&/^[0-9a-f]{32}$/.test(context.turn)&&request?.turn===context.turn;
     try{
       if(action==='list'){
         // Reserve before the first await. Lost lists, expiry and cancellation
@@ -1088,7 +1097,8 @@ function assistantCommands(scope){
         if(!current()||!p?.key)return null;
         const commands=registry.list().filter(c=>c.id!=='new-blank'&&target(c)&&!assistantOpeningWindows.has(target(c))&&allowed(c,p)&&
           (!assistantDocumentApps.has(c.appId)||documentReview(c)&&c.documentToken&&mounted(c))&&
-          (c.appId!=='files'||(inspectFiles(c)||reviewFile(c)&&filePage(c,p)?.paths.size)&&
+          (c.appId!=='files'||(inspectFiles(c)||reviewFile(c)&&filePage(c,p)?.paths.size||
+            audio&&convertFile(c)&&filePage(c,p)?.recordings?.size)&&
             target(c).workspace===desktop.current&&!target(c).minimized&&!target(c).rolled)).map(c=>({...c}));
         if(p.applications===true&&available('files'))commands.push({appId:'files',windowId:'new',id:'inspect-folder'});
         for(const c of commands){
@@ -1100,6 +1110,11 @@ function assistantCommands(scope){
             c.description='Ask to open a previously listed .txt in Text Editor. Use the exact path and revision returned by inspect-folder.';
             c.parameters={type:'object',properties:{path:{type:'string'},revision:{type:'integer'}},
               required:['path','revision'],additionalProperties:false};
+          }
+          if(convertFile(c)){
+            c.description='Ask the user to review WAV or FLAC conversion in Files. The user decides whether to convert and save a new copy.';
+            c.parameters={type:'object',properties:{path:{type:'string'},revision:{type:'integer'},
+              format:{type:'string',enum:['wav','flac']}},required:['path','revision','format'],additionalProperties:false};
           }
         }
         if(p.applications===true&&available('weather')){
@@ -1120,27 +1135,44 @@ function assistantCommands(scope){
         }
         if(!commands.length)return null;
         const id=crypto.randomUUID();
-        let reviewOffer;
-        const index=commands.findIndex(reviewFile);
-        if(index>=0){
-          const command=commands[index],page=filePage(command,p);
-          if(!page||!enabledApp('text')||!await wait(currentPage(page))){
-            commands.splice(index,1);
-          }else if(host.w.app==='ai-chat'&&page.complete&&page.paths.size===1){
-            // A single-use correlation value outside model-visible schemas.
-            const bytes=new TextEncoder().encode(id+'\0'+page.paths.values().next().value);
-            const hash=await crypto.subtle.digest('SHA-256',bytes);
-            const digest=Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
-            reviewOffer={index,revision:page.revision,digest};
+        let reviewOffer,convertOffers;
+        const fromPage=c=>reviewFile(c)||convertFile(c);
+        const review=commands.find(fromPage);
+        if(review){
+          const page=filePage(review,p);
+          // Resolve eligibility before assigning either private index. A stale
+          // folder must still let the user request a new, approved listing.
+          const usable=page&&await wait(currentPage(page));
+          for(let i=commands.length-1;i>=0;i--){
+            const cmd=commands[i];
+            if(fromPage(cmd)&&(!usable||filePage(cmd,p)!==page||reviewFile(cmd)&&!enabledApp('text')))
+              commands.splice(i,1);
           }
+          const offer=async(index,path)=>{
+            const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(id+'\0'+path));
+            const digest=Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
+            return {index,revision:page.revision,digest};
+          };
+          const text=commands.findIndex(reviewFile),conversion=commands.findIndex(convertFile);
+          if(text>=0&&host.w.app==='ai-chat'&&page.complete&&page.paths.size===1)
+            reviewOffer=await offer(text,page.paths.values().next().value);
+          if(conversion>=0)convertOffers=await Promise.all(Array.from(page.recordings.keys(),path=>offer(conversion,path)));
           const latest=await policy();
           if(!current()||!commands.length||latest?.key!==p.key||fileScope(latest)!==fileScope(p)||
-             (reviewOffer&&filePage(command,p)!==page))return null;
+             !allowed(review,latest))return null;
+          if(commands.some(fromPage)&&(!await wait(currentPage(page))||
+              commands.some(c=>fromPage(c)&&filePage(c,latest)!==page))){
+            for(let i=commands.length-1;i>=0;i--)if(fromPage(commands[i]))commands.splice(i,1);
+            reviewOffer=convertOffers=undefined;
+          }
+          if(!current()||!commands.length)return null;
         }
         if(snapshots.size>=32)snapshots.delete(snapshots.keys().next().value);
         snapshots.set(id,commands.map(c=>({...c,key:p.key,window:target(c),workspace:desktop.current,
-          ...(documentReview(c)?{view:mounted(c)}:{}),...(reviewFile(c)?{page:filePage(c,p)?.token}:{}),fileKey:fileScope(p)})));
-        return {id,...(reviewOffer?{reviewOffer}:{}),...(commands.some(documentReview)?{documentConsent:1}:{}),
+          ...(documentReview(c)?{view:mounted(c)}:{}),...(reviewFile(c)||convertFile(c)?{page:filePage(c,p)?.token}:{}),
+          ...(audio&&(inspectFiles(c)||convertFile(c))?{audioTurn:context.turn}:{}),fileKey:fileScope(p)})));
+        return {id,...(reviewOffer?{reviewOffer}:{}),...(convertOffers?{conversionConsent:1,convertOffers}:{}),
+          ...(commands.some(documentReview)?{documentConsent:1}:{}),
           commands:commands.map(({appId,windowId,id,description,parameters})=>
           ({appId,windowId,id,description,parameters}))};
       }
@@ -1162,7 +1194,10 @@ function assistantCommands(scope){
       if(forecast(c)&&(typeof args.city!=='string'||args.city.trim().length<2||args.city.length>120||
           Object.keys(args).length!==1||!/^.*\p{L}/u.test(args.city)||/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(args.city)))
         return {error:'Choose a city or a visible saved place.'};
-      const files=inspectFiles(c)||reviewFile(c);
+      const converting=convertFile(c);
+      const files=inspectFiles(c)||reviewFile(c)||converting;
+      if(converting&&(!audio||c.audioTurn!==context.turn||Object.keys(request).length!==4||
+          Object.keys(args).length!==3||!['wav','flac'].includes(args.format)))return expired;
       let deadline=Infinity;
       const foreground=()=>!host.w.minimized&&!host.w.rolled&&host.w.workspace===c.workspace&&
         desktop.current===c.workspace&&(desktop.active===host.w.id||c.window&&desktop.active===c.window.id);
@@ -1298,8 +1333,9 @@ function assistantCommands(scope){
             return {error:'Filter by name only.'};
         }else{
           const page=filePage(c,{key:c.fileKey});
-          if(!page||page.token!==c.page||Object.keys(args).length!==2||
-              !page.paths.has(args.path)||args.revision!==page.revision||!enabledApp('text')||
+          if(!page||page.token!==c.page||args.revision!==page.revision||
+              (converting?page.recordings?.get(args.path)!==args.format:
+                Object.keys(args).length!==2||!page.paths.has(args.path)||!enabledApp('text'))||
               !await wait(currentPage(page))||!await verified()||!current()||!foreground()||!bound()||
               c.used||assistantFileRequests.has(desktop)||filePage(c,{key:c.fileKey})!==page)return expired;
           deadline=page.expires;
@@ -1316,8 +1352,10 @@ function assistantCommands(scope){
         const filter=args.query?.trim();
         const message=inspectFiles(c)?source+' and share up to 50 names and paths from the current folder '+
           (filter?'matching “'+filter+'” ':'')+'with this chat? File contents stay private.':
+          converting?source+' to show options for converting “'+args.path+'” to '+args.format.toUpperCase()+
+            '? You choose whether to convert and save a new copy in Files. Chat receives no audio.':
           source+' to review “'+args.path+'” in Text Editor? Confirm again in Files. No file contents go to chat.';
-        const approved=await wait(host.ui.confirm(message,{title:inspectFiles(c)?'List files':'Review a text file',
+        const approved=await wait(host.ui.confirm(message,{title:inspectFiles(c)?'List files':converting?'Review audio conversion':'Review a text file',
           requireTrustedClick:true,confirmLabel:inspectFiles(c)?'List files':'Review in Files',signal}));
         if(!current())return null;
         if(approved!==true)return {error:'Files request cancelled.'};
@@ -1389,7 +1427,20 @@ function assistantCommands(scope){
       let result;
       if(files){
         if(!fileReady())return expired;
-        if(reviewFile(c)){
+        if(converting){
+          let prepared=false;
+          const review=Object.freeze({kind:'prepare',token:c.page,path:args.path,format:args.format,
+            ready:async()=>!prepared&&fileReady()&&await verified()&&fileReady(),
+            accept:()=>{
+              if(prepared||!fileReady()||snapshots.get(list)?.[index]!==c)return false;
+              prepared=true;
+              return true;
+            }});
+          assistantAudioReviews.set(signal,{desktop,files:c.window,current:fileReady,review});
+          result=await invoke();
+          if(!prepared||result?.status!=='prepared'||!current()||!await verified()||!bound())return null;
+          return {status:'prepared'};
+        }else if(reviewFile(c)){
           const permit={desktop,owner,path:args.path,origin:host.w,files:c.window,verified,fileReady};
           assistantFileOpens.set(signal,permit);
           result=await invoke();
@@ -1397,6 +1448,16 @@ function assistantCommands(scope){
           if(!permit.used||result?.path!==args.path||!['activated','opened'].includes(result.status))return null;
           result={path:args.path,status:permit.used};
         }else{
+          const token=Symbol();
+          let selected;
+          if(c.audioTurn&&c.audioTurn===context.turn&&context.draft!==true){
+            const review=Object.freeze({kind:'list',token,accept:paths=>{
+              if(!fileReady()||selected||!Array.isArray(paths)||paths.length>50)return false;
+              selected=new Set(paths);
+              return true;
+            }});
+            assistantAudioReviews.set(signal,{desktop,files:c.window,current:fileReady,review});
+          }
           // Registration can precede the first listing. Only a read that
           // explicitly reports initial loading is safe to repeat.
           for(let tries=0;;tries++){
@@ -1411,9 +1472,15 @@ function assistantCommands(scope){
           result=assistantListing(result,args.query);
           if(JSON.stringify(result).length>65536)return {error:'List fewer names.'};
           const paths=new Set(result.entries.filter(row=>!row.directory&&/\.txt$/i.test(row.path)).map(row=>row.path));
-          if(paths.size){
-            const token=Symbol();
-            assistantFilePages.set(desktop,{token,paths,complete:result.total===result.entries.length,revision:result.revision,scope:c.fileKey,dispatcher:snapshots,
+          const recordings=new Map();
+          for(const row of result.entries){
+            if(!row.directory&&selected?.has(row.path)&&!/[?:%#]/.test(row.path)&&
+               !row.path.split('/').some(part=>part.startsWith('.'))&&/\.(?:wav|flac)$/i.test(row.path)){
+              recordings.set(row.path,/\.wav$/i.test(row.path)?'flac':'wav');
+            }
+          }
+          if(paths.size||recordings.size){
+            assistantFilePages.set(desktop,{token,paths,recordings,complete:result.total===result.entries.length,revision:result.revision,scope:c.fileKey,dispatcher:snapshots,
               handoff:host.w.app==='ai-chat'&&context.draft===true&&context.listingTicket?
                 {ticket:context.listingTicket,host,session,registry}:null,
               workspace:c.workspace,window:c.window,documentToken:c.documentToken,expires:performance.now()+120000});
@@ -1429,6 +1496,7 @@ function assistantCommands(scope){
     finally{
       events.abort();
       if(filePending){
+        assistantAudioReviews.delete(signal);
         assistantFileOpens.delete(signal);
         assistantFileRequests.delete(desktop);
         clearInterval(fileTimer);
