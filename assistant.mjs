@@ -16,7 +16,7 @@ export function mount(host) {
     refresh, status, make('h3', '', 'Chat defaults'), defaults,
     make('p', '', 'Conversation settings take priority. With search off, chats can still read attached text directly. Remove attachments to stop sharing them. Earlier messages stay in chat history.'), editor);
   element.append(content);
-  let disposed = false;
+  let disposed = false, generation = 0;
   function dispose() {
     disposed = true;
     element.replaceChildren();
@@ -61,8 +61,9 @@ export function mount(host) {
     refresh.disabled = true;
     status.textContent = 'Loading settings…';
     try {
+      const version = ++generation;
       const ctx = await host.storage.accountFileContext();
-      const valid = () => current() && ctx.valid();
+      const valid = () => version === generation && current() && ctx.valid();
       if (!valid()) return dispose();
       const groups = await Promise.all([settings(ctx, valid, 'ai-chat', 'AI Chat'), settings(ctx, valid, 'open-webui', 'Open WebUI')]);
       if (!valid()) return dispose();
