@@ -57,7 +57,7 @@ function publicAppContent(id,desktop,w){
       }
       if(!placeholder.isConnected||desktop&&!desktop.windows.includes(w))return;
       const host=publicAppHost(desktop,w,id);
-      if(id==='assistant')host.assistantEditor=assistantEditor;
+      if(id==='assistant')Object.assign(host,{assistantEditor,browserTools});
       if(id==='ai-chat'||id==='open-webui')host.chatAssistantBar=chatAssistantBar;
       if(id==='files'&&enabledApp('ai-chat'))host.askAIChat=(owner,path,digest)=>{
         if(!owner||owner!==signedInSubject()||host.signal.aborted)return false;
@@ -521,41 +521,46 @@ function chatAssistantBar(host,ctx,valid,resource,selection) {
     if(valid())visit(visibleMenuEntries(desktopMenu,true));
     return result;
   };
-  async function launch(query){
+  let actions=new AbortController();
+  const actionSignal=()=>AbortSignal.any([host.signal,actions.signal]);
+  async function launch(query,signal=actionSignal()){
     const requested=query.trim().toLowerCase().replace(/^\/?(?:please )?(?:open|launch|start)\s+/,'');
     const matches=[...apps()].filter(([id,name])=>[id,name.toLowerCase()].includes(requested));
     if(matches.length!==1){notice.textContent='Choose an available app by name.';return false;}
     const [id,name]=matches[0];
     const approved=await confirmDesktop('Open '+name+'? This does not share a file with the chat.',
-      {title:'Open an app',confirmLabel:'Open',signal:host.signal,requireTrustedClick:true});
-    if(!approved||!valid()||apps().get(id)!==name)return false;
+      {title:'Open an app',confirmLabel:'Open',signal,requireTrustedClick:true});
+    if(!approved||(signal.aborted||!valid())||apps().get(id)!==name)return false;
     const opened=!!host.desktop.launch(id);
     notice.textContent=opened?'Opened '+name+'.':'Could not open '+name+'.';
     return opened;
   }
   async function runCommand(text){
-    if(!valid()||typeof text!=='string'||text.length>540)return;
+    const signal=actionSignal();
+    if((signal.aborted||!valid())||typeof text!=='string'||text.length>540)return;
     const parts=/^\/(open|calculate|weather|files)(?:[ \t]+([^\r\n]+))?$/i.exec(text.trim());
     if(!parts)return;
     const action=parts[1].toLowerCase(),argument=parts[2]?.trim()||'';
-    if(action==='open')return launch(argument);
+    if(action==='open')return launch(argument,signal);
     try{
       if(action==='weather'){
         if(!enabledApp('weather')||argument.length<2)throw Error('Choose a city for Weather.');
         const get=async(route,params)=>{
-          const response=await fetch('/services/weather/'+route+'?'+new URLSearchParams(params),{signal:host.signal});
+          const response=await fetch('/services/weather/'+route+'?'+new URLSearchParams(params),{signal});
           if(!response.ok)throw Error('Weather is unavailable.');
           return response.json();
         };
+        if(!await confirmDesktop('Send “'+argument+'” to WebOS Weather to find matching places?',
+          {signal,requireTrustedClick:true,confirmLabel:'Search places'})||(signal.aborted||!valid()))return;
         const {results}=await get('places',{q:argument,count:5});
-        if(!valid())return;
+        if((signal.aborted||!valid()))return;
         if(!results.length)throw Error('City not found. Check the spelling.');
         const city=results[0];
         const name=[city.name,city.countryCode].filter(Boolean).join(', ');
         if(!await confirmDesktop('Look up weather for '+name+' ('+city.lat+', '+city.lon+')?',
-            {signal:host.signal,requireTrustedClick:true,confirmLabel:'Get weather'})||!valid())return;
+            {signal,requireTrustedClick:true,confirmLabel:'Get weather'})||(signal.aborted||!valid()))return;
         const result=await get('weather',{lat:city.lat,lon:city.lon});
-        if(!valid())return;
+        if((signal.aborted||!valid()))return;
         const now=result.current;
         notice.textContent=[name,result.freshness.stale?'Cached, may be outdated':now.source,
           now.time,now.summary,now.temperature==null?'':now.temperature+' °C',result.provider].filter(Boolean).join(' · ');
@@ -566,28 +571,29 @@ function chatAssistantBar(host,ctx,valid,resource,selection) {
       const registry=window.codiDesktopCommands;
       const find=()=>registry?.list().filter(c=>c.appId===app&&c.id===id)||[];
       if(!find().length){
-        if(!await launch(app))return;
+        if(!await launch(app,signal))return;
         for(let i=0;i<40&&valid()&&!find().length;i++)await new Promise(resolve=>setTimeout(resolve,125));
       }
-      if(!valid())return;
+      if((signal.aborted||!valid()))return;
       const candidates=find();
       if(candidates.length!==1)throw Error('Open one '+app+' window and try again.');
       const target=candidates[0];
       if(!await confirmDesktop(action==='files'?'List names in '+(argument||'the current Files folder')+'?':'Calculate '+argument+'?',
-           {signal:host.signal,requireTrustedClick:true,confirmLabel:'Continue'})||!valid())return;
+           {signal,requireTrustedClick:true,confirmLabel:'Continue'})||(signal.aborted||!valid()))return;
       if(!find().some(c=>c.windowId===target.windowId&&c.documentToken===target.documentToken))
         throw Error('The selected window changed.');
       const result=await registry.execute({windowId:target.windowId,command:id,args,
         ...(target.documentToken?{expectedDocumentToken:target.documentToken}:{})});
-      if(!valid())return;
+      if((signal.aborted||!valid()))return;
       if(action==='files' && argument && argument.replace(/^\/|\/$/g,'')!==result.directory)
         throw Error('Open '+argument+' in Files, then use /files.');
       notice.textContent=action==='files'?result.total+(result.total===1?' entry · ':' entries · ')+result.entries.map(e=>e.name).join(', ')+
         (result.entries.length<result.total?' …':''):result.expression+' = '+
         (typeof result.result==='object'?JSON.stringify(result.result):result.result);
-    }catch(error){if(valid())notice.textContent=error.message;}
+    }catch(error){if(!signal.aborted&&valid())notice.textContent=error.message;}
   }
   bar.runCommand=runCommand;
+  bar.clearContext=()=>{actions.abort();actions=new AbortController();notice.textContent='';inspect.clear();};
   notice.style.cssText='max-height:6rem;overflow:auto;overflow-wrap:anywhere';
   const input=make('input');input.placeholder='Open an app…';input.setAttribute('aria-label','App name');
   const list=make('datalist');list.id='chat-apps-'+crypto.randomUUID();input.setAttribute('list',list.id);
@@ -608,23 +614,51 @@ function assistantEditor(host,ctx,valid,resource,selection,bar,panel){
     dialog.style.cssText='width:min(32rem,90vw);max-height:80vh;overflow:auto';
     host.signal.addEventListener('abort',()=>dialog.remove(),{once:true});
   }
-  let state,selected={},options;
+  let state,selected={},options,busy=false,epoch=0,approvals=new AbortController();
   const status=make('p');status.setAttribute('role','status');
+  async function context(){
+    const value=await selection();
+    if(!valid()||!value||!Object.hasOwn(value,'thread')||
+       (value.thread!==undefined&&!/^[a-f0-9-]{36}$/i.test(value.thread)))throw Error('Reopen settings.');
+    return value;
+  }
+  async function same(version=epoch){
+    return version===epoch && valid() && (inline || (dialog.open && (await context()).thread===selected.thread &&
+      version===epoch && dialog.open));
+
+  }
   async function inspect(){
+    if(busy||!valid())return;
     if(inline)return update();
-    selected=await selection();
-    if(!valid())return;
-    options=await ctx.files.request('assistant-options',{resource,thread:selected.thread||'default'});
-    await update();
+    const version=epoch;
+    busy=true;
+    try{
+      const target=await context();
+      if(version!==epoch)return;
+      const settings=await ctx.files.request('assistant-options',{resource,thread:target.thread||'default'});
+      if(!valid()||version!==epoch)return;
+      const profile=await ctx.files.request('assistant-read',{resource});
+      if((await context()).thread!==target.thread)throw Error();
+      if(version!==epoch)return;
+      selected=target;options=settings;state=profile;
+      bar.querySelector('[role=status]').textContent='';
+      status.textContent='';render();
+    }catch(error){if(version===epoch)throw error;}
+    finally{if(version===epoch)busy=false;}
   }
   async function update(operation='assistant-read',data={}){
-    if(!valid())return;
+    if(!valid()||busy)return;
+    const version=epoch;
+    busy=true;
     try{
+      if(!await same(version))throw Error('Conversation changed. Reopen settings.');
       const result=await ctx.files.request(operation,{resource,revision:state?.revision,...data});
-      if(!valid())return;
+      if(!await same(version))return;
       state=result;render();
       status.textContent=operation==='assistant-read'?'':'Saved for both chats.';
-    }catch(error){if(valid()){status.textContent=error.message;(inline||dialog.open?dialog:bar).prepend(status);}}
+      return true;
+    }catch(error){if(valid()&&version===epoch){status.textContent=error.message;(inline||dialog.open?dialog:bar).prepend(status);}}
+    finally{if(version===epoch)busy=false;}
   }
   function field(label,value,limit){
     const wrapper=make('label','',label),control=make(limit>80?'textarea':'input');
@@ -632,28 +666,37 @@ function assistantEditor(host,ctx,valid,resource,selection,bar,panel){
     control.value=value;control.maxLength=limit;wrapper.append(control);dialog.append(wrapper);return control;
   }
   async function remember(text,index){
+    const version=epoch;
     if(!text.trim()||!valid())return;
     if(await confirmDesktop(text,{title:'Remember in both chats?',confirmLabel:'Remember',
-        signal:host.signal,requireTrustedClick:true}))await update('assistant-remember',{text,...(index===undefined?{}:{index}),confirmed:true});
+        signal:AbortSignal.any([host.signal,approvals.signal]),requireTrustedClick:true})&&version===epoch)await update('assistant-remember',{text,...(index===undefined?{}:{index}),confirmed:true});
   }
   function render(){
+    const version=epoch;
     if(inline)dialog.replaceChildren(status,make('h3','','Shared profile'));
     else dialog.replaceChildren(textButton('Close',()=>dialog.close()),make('h2','','Assistant for both chats'),status);
     if(options){
       dialog.append(make('h3','',selected.thread?'This conversation':'Defaults for this chat app'));
+      const group=make('fieldset');
+      group.append(make('legend','','Sources'));
+      dialog.append(group);
       for(const [key,title] of [['preferences','Use saved profile, memories and skills'],['search','Search attached documents with OpenViking']]){
         const label=make('label'),box=make('input');box.type='checkbox';box.checked=options[key];
-        label.style.display='block';label.append(box,document.createTextNode(' '+title));dialog.append(label);
+        label.style.display='block';label.append(box,document.createTextNode(' '+title));group.append(label);
         box.onchange=async()=>{
-          box.disabled=true;
+          if(busy){box.checked=options[key];return;}
+          busy=true;group.disabled=true;
           try{
-            if(!valid()||((await selection()).thread||null)!==(selected.thread||null))throw Error();
+            if(!await same(version))throw Error();
             options=await ctx.files.request('assistant-set-options',{resource,thread:selected.thread||'default',...options,[key]:box.checked});
-          }catch{box.checked=!box.checked;dialog.append(make('p','','Could not update this chat. Reopen settings.'));}
-          finally{box.disabled=false;}
+            if(!await same(version))throw Error();
+            group.disabled=false;
+          }catch{if(version!==epoch)return;box.checked=options[key];status.textContent='Could not verify this change. Reopen settings.';}
+          finally{if(version===epoch)busy=false;}
         };
       }
-      dialog.append(make('small','','When search is off, attached documents are read directly. Remove an attachment to stop sharing it.'));
+      group.append(make('small','','Turning off search still allows direct reading. Remove attachments to stop sharing. Other chats are excluded. Company data is disconnected.'));
+      dialog.append(browserTools(ctx,resource,selected.thread||'default',()=>same(version)));
     }
     const name=field('Assistant name',state.profile.name,60),instructions=field('Custom instructions',state.profile.instructions,2000);
     dialog.append(textButton('Save profile',()=>update('assistant-profile',{name:name.value,instructions:instructions.value})),
@@ -676,5 +719,51 @@ function assistantEditor(host,ctx,valid,resource,selection,bar,panel){
     if(!dialog.isConnected)document.body.append(dialog);
     if(!dialog.open)dialog.showModal();
   }
+  inspect.clear=()=>{
+    ++epoch;
+    approvals.abort();approvals=new AbortController();
+    busy=false;
+    state=options=undefined;
+    selected={};
+    if(dialog.open)dialog.close();
+    dialog.replaceChildren();
+  };
   return inspect;
+}
+
+// Fetch permissions only when expanded. Never infer a grant from a prompt.
+function browserTools(ctx,resource,thread,same){
+  const panel=make('details'),body=make('fieldset'),status=make('div');
+  status.setAttribute('role','status');
+  panel.append(make('summary','','Browser tools'),body,status);
+  let busy=false;
+  panel.ontoggle=async()=>{
+    if(!panel.open||busy)return;
+    busy=true;body.disabled=true;body.replaceChildren();
+    const params={resource,thread};
+    try{
+      if(!await same())throw Error();
+      let policy=await ctx.files.request('assistant-tools',params);
+      if(!await same())throw Error();
+      status.textContent='';
+      for(const [key,title] of [['calculator','Allow Calculator automatically'],['applications','Offer open app commands with confirmation']]){
+        const label=make('label'),box=make('input');box.type='checkbox';box.checked=policy[key];
+        label.style.display='block';label.append(box,document.createTextNode(' '+title));body.append(label);
+        box.onchange=async()=>{
+          busy=true;body.disabled=true;
+          try{
+            if(!await same())throw Error();
+            policy=await ctx.files.request('assistant-set-tools',{...params,...policy,[key]:box.checked});
+            if(!await same())throw Error();
+            status.textContent='Tool access saved.';body.disabled=false;
+          }catch{box.checked=policy[key];status.textContent='Reopen browser tools to verify access.';}
+          finally{busy=false;}
+        };
+      }
+      body.append(make('small','','Only supported commands in open windows are available. Turn off to revoke. No server access.'));
+      body.disabled=false;
+    }catch{status.textContent='Tool access unavailable. Reopen settings.';}
+    finally{busy=false;}
+  };
+  return panel;
 }

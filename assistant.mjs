@@ -16,7 +16,24 @@ export function mount(host) {
     refresh, status, make('h3', '', 'Chat defaults'), defaults,
     make('p', '', 'Conversation settings take priority. With search off, chats can still read attached text directly. Remove attachments to stop sharing them. Earlier messages stay in chat history.'), editor);
   element.append(content);
-  let disposed = false, generation = 0;
+  let disposed = false, pendingWrites = 0;
+  // A reload must never replace the editor while any of its writes are in flight.
+  function settingsClient(account) {
+    return {files:{async request(operation, params) {
+      if (!current() || !account.valid()) throw Error('Session changed.');
+      const write = !['assistant-read','assistant-options','assistant-tools'].includes(operation);
+      if (write) {
+        pendingWrites++;
+        refresh.disabled = true;
+      }
+      try {
+        return await account.files.request(operation, params);
+      } finally {
+        if (write) refresh.disabled = --pendingWrites > 0;
+        if (!current() || !account.valid()) dispose();
+      }
+    }}};
+  }
   function dispose() {
     disposed = true;
     element.replaceChildren();
@@ -40,7 +57,8 @@ export function mount(host) {
       group.append(label);
       box.onchange = async () => {
         if (!valid()) return dispose();
-        group.disabled = refresh.disabled = true;
+        if (!group.isConnected || group.disabled) return;
+        group.disabled = true;
         try {
           options = await ctx.files.request('assistant-set-options', {...params, ...options, [key]:box.checked});
           if (valid()) status.textContent = title+' defaults saved.';
@@ -50,31 +68,41 @@ export function mount(host) {
         } finally {
           if (!valid()) dispose();
           group.disabled = false;
-          refresh.disabled = !!defaults.querySelector('fieldset:disabled');
         }
       };
     }
+    if (host.browserTools) group.append(host.browserTools(ctx,resource,'default',()=>valid()&&group.isConnected));
     return group;
   }
   async function load() {
     if (!current()) return dispose();
+    if (pendingWrites) return;
     refresh.disabled = true;
     defaults.inert = editor.inert = true;
     status.textContent = 'Loading settings…';
     try {
-      const version = generation + 1;
-      const ctx = await host.storage.accountFileContext();
-      const valid = () => current() && ctx.valid();
+      const account = await host.storage.accountFileContext();
+      const valid = () => current() && account.valid();
+      const ctx = settingsClient(account);
       if (!valid()) return dispose();
       const groups = await Promise.all([settings(ctx, valid, 'ai-chat', 'AI Chat'), settings(ctx, valid, 'open-webui', 'Open WebUI')]);
       if (!valid()) return dispose();
-      generation = version;
+      const replacement = make('section');
+      const attached = () => valid() && (replacement.parentNode === editor || loading);
+      let loading = true;
+      const success = await host.assistantEditor(host, ctx, attached, 'ai-chat', null, null, replacement)();
+      loading = false;
+      if (!valid()) return dispose();
+      if (!success) {
+        status.textContent = replacement.textContent || 'Could not load profile.';
+        return;
+      }
+      editor.replaceChildren(replacement);
       defaults.replaceChildren(...groups);
       status.textContent = '';
-      await host.assistantEditor(host, ctx, () => version === generation && valid(), 'ai-chat', null, null, editor)();
-      if (!valid()) dispose();
     } catch {
-      if (current()) status.textContent = 'Could not load settings. Try reloading.';
+      if (!current()) return dispose();
+      status.textContent = 'Could not load settings. Try reloading.';
     } finally {
       defaults.inert = editor.inert = false;
       refresh.disabled = false;
