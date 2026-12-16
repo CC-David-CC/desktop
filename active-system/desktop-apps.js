@@ -826,6 +826,7 @@ function browserTools(ctx,resource,thread,same){
 
 // A calculator still opening for one invocation cannot be borrowed by a second.
 const assistantOpeningWindows=new WeakSet();
+const assistantBlankRequests=new WeakSet();
 const assistantWeatherRequests=new WeakSet();
 const assistantFileRequests=new WeakSet(),assistantFilePages=new WeakMap(),assistantFileOpens=new WeakMap();
 const unsafeFileLabel=/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u;
@@ -931,7 +932,7 @@ function assistantCommands(scope){
   const host=this,desktop=host.desktop,session=host.session(),owner=host.w.ownerSub;
   const live=()=>owner && !host.signal.aborted && host.session()===session &&
     host.storage.signedInSubject()===owner && desktop.windows.includes(host.w);
-  const snapshots=new Map();
+  const snapshots=new Map(),blankTurns=new Set();
   const automatic=c=>c.appId==='calculator' && c.id==='calculate';
   const calculator=c=>automatic(c)||(c.appId==='calculator'&&c.id==='plot');
   const allowed=(c,p)=>calculator(c)?p.calculator===true:p.applications===true;
@@ -956,6 +957,12 @@ function assistantCommands(scope){
   const forecast=c=>c.appId==='weather'&&c.id==='forecast';
   const available=app=>enabledApp(app) && !desktop.windows.some(w=>w.app===app);
   const visible=w=>w&&!w.minimized&&!w.rolled&&w.workspace===desktop.current&&(!desktop.singleApp||desktop.active===w.id);
+  const blankAvailable=app=>{
+    if(!desktop.windows.some(w=>w.app===app))return enabledApp(app);
+    const name=app==='spreadsheet'?'Spreadsheet':'Document Editor';
+    feedback(name+' is already open. Use the existing window or close it before asking for a new one.');
+    return false;
+  };
   const expired={error:'Desktop command expired. Request a fresh list.'};
   const forgetFiles=()=>{
     if(assistantFilePages.get(desktop)?.dispatcher===snapshots)assistantFilePages.delete(desktop);
@@ -980,6 +987,23 @@ function assistantCommands(scope){
       if(action==='list'){
         const p=await policy();
         if(!current()||!p?.key)return null;
+        // Only a broker that recognized an explicit user request may ask
+        // for a blank launch. Never put it in general command discovery.
+        if(request&&Object.hasOwn(request,'explicitBlank')){
+          const {explicitBlank:appId,turn}=request;
+          if(!['document-editor','spreadsheet'].includes(appId)||p.applications!==true||
+             typeof turn!=='string'||!/^[a-f0-9]{32}$/.test(turn)||context.turn!==turn||
+             Object.keys(request).some(k=>k!=='explicitBlank'&&k!=='turn')||
+             !visible(host.w)||desktop.active!==host.w.id||assistantBlankRequests.has(desktop)||
+             !blankAvailable(appId)||blankTurns.has(turn))return null;
+          const id=crypto.randomUUID(),kind=appId==='spreadsheet'?'workbook':'document';
+          const command={appId,id:'new-blank',windowId:'new',
+            description:'Ask to open one blank '+kind+' without saving. No file or content arguments.',
+            parameters:{type:'object',properties:{},additionalProperties:false}};
+          if(snapshots.size>=32)snapshots.delete(snapshots.keys().next().value);
+          snapshots.set(id,[{...command,key:p.key,workspace:desktop.current,nextId:desktop.nextId,turn,expires:performance.now()+60000}]);
+          return {id,commands:[command]};
+        }
         const commands=registry.list().filter(c=>target(c)&&!assistantOpeningWindows.has(target(c))&&allowed(c,p)&&
           (!assistantDocumentApps.has(c.appId)||documentReview(c)&&c.documentToken&&mounted(c))&&
           (c.appId!=='files'||(inspectFiles(c)||reviewFile(c)&&filePage(c,p)?.paths.size)&&
@@ -1065,6 +1089,70 @@ function assistantCommands(scope){
         item.documentToken===c.documentToken);
       if(!await verified())return null;
       if(assistantOpeningWindows.has(c.window))return expired;
+      if(c.id==='new-blank'&&c.windowId==='new'){
+        if(blankTurns.has(c.turn)||assistantBlankRequests.has(desktop)||!Object.hasOwn(request,'explicitBlank')||
+           request.explicitBlank!==c.appId||
+           request.turn!==c.turn||context.turn!==c.turn||json!=='{}'||
+           Object.keys(request).some(k=>!['id','index','turn','explicitBlank','args'].includes(k)))return expired;
+        if(blankTurns.size>=64)blankTurns.delete(blankTurns.values().next().value);
+        blankTurns.add(c.turn);
+        // An intervening launch followed by a close must not turn the old
+        // request back into permission to create a replacement window.
+        const ready=()=>current()&&foreground()&&performance.now()<c.expires&&
+          blankAvailable(c.appId)&&desktop.nextId===c.nextId;
+        if(!ready())return expired;
+        const sheet=c.appId==='spreadsheet',app=sheet?'Spreadsheet':'Document Editor',kind=sheet?'workbook':'document';
+        assistantBlankRequests.add(desktop);
+        const guard=setInterval(()=>{if(!ready())stop.abort();},150);
+        try{
+          const approved=await wait(host.ui.confirm('Open a new, unsaved '+kind+' in '+app+
+            '? No existing file will be opened. Nothing will be typed or saved.',{
+            title:'Open a blank '+kind+'?',confirmLabel:'Open blank '+kind,signal,requireTrustedClick:true,
+            review:{rows:[['App',app],['New '+kind,'Blank and unsaved']],
+              details:JSON.stringify({app:c.appId,command:c.id,args:{}},null,2)}}));
+          if(!current())return null;
+          if(approved!==true)return {error:'Blank '+kind+' request cancelled.'};
+          if(!ready()||!await verified()||!ready())return current()?expired:null;
+          // Launch is the confirmed action. Do not redirect to an existing
+          // window, pass file defaults or close an editor the user now owns.
+          clearInterval(guard);
+          const before=new Set(desktop.windows);
+          const w=desktop.launch(c.appId,undefined,undefined,host.w);
+          if(!w||before.has(w)||w.app!==c.appId)return null;
+          const windowId=String(w.id),node=desktop.root.querySelector('[data-window="'+windowId+'"]');
+          if(!node)return null;
+          const untouched=()=>current()&&desktop.current===c.workspace&&visible(w)&&node.isConnected&&
+            !node.hidden&&!node.inert&&node.appView?.signal?.aborted!==true&&
+            (desktop.active===host.w.id||desktop.active===w.id)&&desktop.windows.includes(w)&&
+            !desktop.windows.some(other=>other!==w&&other.app===c.appId)&&
+            !w.launchContext&&!w.fileContext&&!w.recordContext;
+          const blank=()=>{
+            const state=sheet?w.spreadsheet:w.documentEditor;
+            const editor=node.querySelector(sheet?'.spreadsheet-grid td[data-x="0"][data-y="0"]':'.ProseMirror[contenteditable="true"]');
+            return editor?.getClientRects().length&&w.ownerSub===owner&&state?.loaded&&!state.dirty&&!state.version&&!state.acceptedRevision&&
+              state.edits===0&&registry.list().some(d=>d.appId===c.appId&&d.windowId===windowId&&
+                d.id==='inspect'&&d.documentToken);
+          };
+          // The app sets its account owner only when it mounts. Wait for the
+          // binding without reading document content or sending another command.
+          for(let i=0;i<50&&untouched()&&!blank();i++)await wait(new Promise(r=>setTimeout(r,100)));
+          if(!untouched()||!blank()||!await verified()||!untouched()||!blank())return null;
+          const controls=node.querySelector('.window-caption .window-controls');
+          if(desktop.singleApp&&controls){
+            const back=textButton('Back to chat',e=>{
+              if(e.isTrusted&&live()&&desktop.active===w.id&&desktop.current===host.w.workspace)
+                desktop.activateWindow(host.w);
+            },'assistant-return-chat');
+            controls.before(back);
+            host.signal.addEventListener('abort',()=>back.remove(),{once:true,signal:node.appView?.signal});
+          }
+          return {status:'opened',appId:c.appId,windowId};
+        }finally{
+          clearInterval(guard);
+          assistantBlankRequests.delete(desktop);
+        }
+      }
+      if(Object.hasOwn(request,'explicitBlank'))return expired;
       if(documentReview(c)){
         // Windows with identical titles still have distinct mounts and document tokens.
         const attached=()=>current()&&target(c)===c.window&&mounted(c)===c.view&&c.window.ownerSub===owner&&
