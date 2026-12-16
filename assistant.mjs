@@ -59,21 +59,24 @@ export function mount(host) {
   async function load() {
     if (!current()) return dispose();
     refresh.disabled = true;
+    defaults.inert = editor.inert = true;
     status.textContent = 'Loading settings…';
     try {
-      const version = ++generation;
+      const version = generation + 1;
       const ctx = await host.storage.accountFileContext();
-      const valid = () => version === generation && current() && ctx.valid();
+      const valid = () => current() && ctx.valid();
       if (!valid()) return dispose();
       const groups = await Promise.all([settings(ctx, valid, 'ai-chat', 'AI Chat'), settings(ctx, valid, 'open-webui', 'Open WebUI')]);
       if (!valid()) return dispose();
+      generation = version;
       defaults.replaceChildren(...groups);
       status.textContent = '';
-      await host.assistantEditor(host, ctx, valid, 'ai-chat', null, null, editor)();
+      await host.assistantEditor(host, ctx, () => version === generation && valid(), 'ai-chat', null, null, editor)();
       if (!valid()) dispose();
     } catch {
       if (current()) status.textContent = 'Could not load settings. Try reloading.';
     } finally {
+      defaults.inert = editor.inert = false;
       refresh.disabled = false;
     }
   }

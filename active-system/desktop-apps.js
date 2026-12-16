@@ -603,9 +603,10 @@ function chatAssistantBar(host,ctx,valid,resource,selection) {
 function assistantEditor(host,ctx,valid,resource,selection,bar,panel){
   const inline=!!panel;
   const dialog=panel||make('dialog');
-  if(!inline){dialog.className='codi-confirm-dialog';
-  dialog.style.cssText='width:min(32rem,90vw);max-height:80vh;overflow:auto';
-  host.signal.addEventListener('abort',()=>dialog.remove(),{once:true});
+  if(!inline){
+    dialog.className='codi-confirm-dialog';
+    dialog.style.cssText='width:min(32rem,90vw);max-height:80vh;overflow:auto';
+    host.signal.addEventListener('abort',()=>dialog.remove(),{once:true});
   }
   let state,selected={},options;
   const status=make('p');status.setAttribute('role','status');
