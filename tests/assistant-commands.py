@@ -78,8 +78,13 @@ with sync_playwright() as pw:
       const h=fixture();
       h.policy={key:'a',applications:true};
       h.register(h.desktop.launch('text'),'read','secret');
+      h.register(h.desktop.launch('spreadsheet'),'unknown','secret');
+      h.register(h.desktop.launch('document-editor'),'inspect');
+      check(!await h.list(),'unsupported or unguarded documents hidden');
+      h.entries=[];
+      h.register(h.desktop.launch('sample'),'read','secret');
       const list=await h.list();
-      check(!list.commands[0].documentToken,'hidden token');
+      check(!('documentConsent' in list)&&!list.commands[0].documentToken,'hidden token, no consent capability');
       check((await h.run(list,{})).error&&!h.calls.length&&h.approvals[0].requireTrustedClick,'denial');
       h.approved=true;
       check(await h.run(list,{})===42&&h.calls[0].expectedDocumentToken==='secret','confirmed');

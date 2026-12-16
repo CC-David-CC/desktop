@@ -320,3 +320,12 @@ body { background: var(--desktop-surface); }
 }
 
 .single-app-phone .window[data-app-id="analog-workbench"] .window-maximize {display:inline-flex}
+
+.codi-document-review {max-height:calc(100dvh - 32px);overflow:auto;overflow-wrap:anywhere}
+.codi-document-review dl {margin:0}
+.codi-document-review dt {font-size:.9em;font-weight:600}
+.codi-document-review dd, .codi-document-review pre {margin:4px 0 16px;white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext}
+.codi-document-review dd {padding:8px 10px;background:var(--desktop-raised,#fff);border:1px solid var(--desktop-border,#bbb);border-radius:5px}
+.codi-document-review details {margin:12px 0 16px}
+.codi-document-review summary {cursor:pointer;padding:8px 0}
+.codi-document-review pre {font-size:.85em}

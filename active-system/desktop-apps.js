@@ -10,12 +10,23 @@ function publicCommandRegistry(){
  }).catch(error=>{publicCommandRegistryPromise=null;throw error;});
 }
 // Promises settle false on cancellation or app disposal, so stale actions cannot continue.
-function confirmDesktop(message,{title='Confirm',confirmLabel='Continue',cancelLabel='Cancel',danger=false,signal,requireTrustedClick=false,items=[]}={}){
+function confirmDesktop(message,{title='Confirm',confirmLabel='Continue',cancelLabel='Cancel',danger=false,signal,requireTrustedClick=false,items=[],review}={}){
  if(signal?.aborted)return Promise.resolve(false);
  const dialog=document.createElement('dialog');dialog.className='codi-confirm-dialog';
  const heading=make('h2','',title),body=make('p','',message),actions=make('div','codi-confirm-actions');
  const titleId='codi-confirm-'+crypto.randomUUID();heading.id=titleId;dialog.setAttribute('aria-labelledby',titleId);
  return new Promise(resolve=>{let done=false;const finish=value=>{if(done)return;done=true;signal?.removeEventListener('abort',abort);if(dialog.open)dialog.close();dialog.remove();resolve(value);};const abort=()=>finish(false);actions.append(textButton(cancelLabel,()=>finish(false)),textButton(confirmLabel,event=>{if(!requireTrustedClick||event.isTrusted)finish(true);},danger?'codi-confirm-danger':''));dialog.append(heading,body);
+ if(review){
+   dialog.classList.add('codi-document-review');
+   const values=make('dl');
+   for(const [label,value] of review.rows){
+     const target=make('dd','',value);target.dir='auto';
+     values.append(make('dt','',label),target);
+   }
+   const details=make('details');
+   details.append(make('summary','','Technical details'),make('pre','',review.details));
+   dialog.append(values,details);
+ }
  if(items.length){
    const list=make('ol');list.style.overflowWrap='anywhere';list.style.whiteSpace='pre-wrap';
    for(const text of items)list.append(make('li','',text));
@@ -69,7 +80,7 @@ function publicAppContent(id,desktop,w){
       if(id==='files')host.refreshPanelPins=()=>panelPins?.refresh();
       if(id==='linux-x11')host.prepareGuestNetwork=prepareGuestNetwork;
       if(desktopAgentOperations)host.registerAgentView=desktopAgentOperations.register;
-      try{const registry=await publicCommandRegistry(),owner=w.ownerSub||signedInSubject();if(owner)host.commands=registry.scope({windowId:String(w.id),appId:id,owner,isOpen:()=>desktop.windows.includes(w)});}catch(error){console.error('App command service unavailable',error);}
+      try{const registry=await publicCommandRegistry(),owner=w.ownerSub||signedInSubject();if(owner)host.commands=registry.scope({windowId:String(w.id),appId:id,owner,guardDocumentResults:assistantDocumentApps.has(id),isOpen:()=>desktop.windows.includes(w)});}catch(error){console.error('App command service unavailable',error);}
       if(!placeholder.isConnected||desktop&&!desktop.windows.includes(w))return;
       let entry=module;
       if(id==='weather'||id==='weather-maps'){
@@ -835,6 +846,86 @@ function assistantListing(raw,query){
   return {directory,revision,total,entries:rows};
 }
 
+// These apps own the lifetime of the current document. The token is private to the
+// dispatcher. Only a trusted local dialog sees the path before approval.
+const assistantDocumentApps=new Set(['document-editor','spreadsheet','text']);
+function documentReview(c){
+  return c.appId==='document-editor'&&['inspect','append-paragraph'].includes(c.id)||
+    c.appId==='spreadsheet'&&['inspect','read-cell','set-cell'].includes(c.id)||
+    c.appId==='text'&&['inspect-document','review-save-copy'].includes(c.id);
+}
+function documentStamp(c){
+  const life=c.view?.lifecycle?.snapshot();
+  if(!life||!Number.isSafeInteger(life.revision)||life.pending||life.quiesced||c.view.signal?.aborted)return null;
+  const state=c.appId==='document-editor'?c.window.documentEditor:c.window.spreadsheet;
+  if(c.appId!=='text'&&(!state?.loaded||!state.path||!Number.isSafeInteger(state.edits)))return null;
+  return JSON.stringify([life.revision,life.dirty,state?.path,state?.version,state?.acceptedRevision,state?.edits,state?.attention]);
+}
+function documentConsent(c,args,metadata){
+  const sheet=c.appId==='spreadsheet',text=c.appId==='text',app=sheet?'Spreadsheet':text?'Text Editor':'Document Editor';
+  const state=sheet?c.window.spreadsheet:text?metadata:c.window.documentEditor;
+  if(!state?.loaded||state.busy||state.loading||state.disposed||state.path!=null&&
+     (typeof state.path!=='string'||!state.path||unsafeFileLabel.test(state.path)))return null;
+  const previous=c.window.previousGuestRevision&&c.window.previousGuestRevision===c.window.launchContext?.acceptedRevision;
+  const status=[previous&&'Previous version',!(text?state.revision:state.version)&&'Unsaved file',state.dirty&&'Unsaved changes',
+    (state.attention||state.needsCopy)&&'Check the original in Files'].filter(Boolean);
+  const rows=[[app+' · Window '+c.windowId,state.path||'Untitled document']];
+  if(status.length)rows.push(['Status',status.join(' · ')]);
+  const allowed=(...keys)=>Object.keys(args).every(k=>keys.includes(k));
+  const index=n=>Number.isSafeInteger(n)&&n>=0;
+  const visible=value=>typeof value==='string'&&!/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u.test(value);
+  let title,message,confirmLabel='Run',mutation=false;
+  if(text){
+    if(c.id==='inspect-document'&&allowed()){
+      title='Share document details?';
+      message='Share the file name and editing status with this chat. The document text stays private.';
+    }else if(c.id==='review-save-copy'&&allowed('editToken')&&typeof args.editToken==='string'){
+      title='Review a separate copy?';
+      message='Text Editor will ask you to choose and confirm a new file name before saving a copy.';
+      mutation=true;
+    }else return null;
+  }else if(c.id==='inspect'){
+    if(sheet){
+      if(!allowed())return null;
+      title='Share workbook details?';
+      message='Share the workbook path, sheet names and editing status with this chat. Cell contents stay private.';
+    }else{
+      if(!allowed('limit')||args.limit!==undefined&&(!index(args.limit)||!args.limit||args.limit>32768))return null;
+      title='Share document text?';
+      message='Share the file path, editing status and up to '+(args.limit??8192)+' characters of plain text with this chat. This includes unsaved edits.';
+    }
+  }else if(!sheet&&c.id==='append-paragraph'){
+    if(!allowed('revision','text')||!index(args.revision)||!visible(args.text)||!args.text.trim()||state.attention)return null;
+    title='Append a paragraph?';
+    rows.push(['New paragraph',args.text]);
+    message='Add this text at the end and share the file path and editing status with this chat. The document stays unsaved.';
+    mutation=true;
+  }else if(sheet&&(c.id==='set-cell'||c.id==='read-cell')){
+    mutation=c.id==='set-cell';
+    if(!allowed('revision','sheet','row','column',...(mutation?['value']:[]))||
+       ![args.sheet,args.column,args.row].every(index)||!index(metadata?.revision)||
+       (mutation||args.revision!==undefined)&&metadata.revision!==args.revision||
+       metadata.path!==state.path||!Array.isArray(metadata.sheets))return null;
+    const tab=metadata.sheets[args.sheet];
+    if(tab?.index!==args.sheet||typeof tab.name!=='string'||!tab.name.trim()||unsafeFileLabel.test(tab.name))return null;
+    let column='';
+    for(let n=args.column+1;n>0;n=Math.floor((n-1)/26))column=String.fromCharCode(65+(n-1)%26)+column;
+    const address=column+(args.row+1);
+    rows.push(['Sheet '+(args.sheet+1),tab.name],['Cell',address]);
+    if(mutation){
+      if(!visible(args.value)||metadata.attention||state.attention)return null;
+      title=(args.value===''?'Clear ':'Replace ')+address+'?';
+      if(args.value!=='')rows.push([args.value.startsWith('=')?'New formula':'New value',args.value]);
+      message='This replaces any existing cell contents. The workbook stays unsaved.';
+    }else{
+      title='Share cell '+address+'?';
+      message='Share this sheet name, cell value or formula and displayed result with this chat. This includes unsaved edits.';
+    }
+  }else return null;
+  const details=JSON.stringify({app:c.appId,window:c.windowId,command:c.id,args:text&&mutation?{editToken:'[private]'}:args},null,2);
+  return {title,message,confirmLabel,rows,details,mutation};
+}
+
 // Called on the mounted chat host. The socket gets opaque list IDs, never document tokens.
 function assistantCommands(scope){
   const host=this,desktop=host.desktop,session=host.session(),owner=host.w.ownerSub;
@@ -846,6 +937,7 @@ function assistantCommands(scope){
   const allowed=(c,p)=>calculator(c)?p.calculator===true:p.applications===true;
   const target=c=>desktop.windows.find(w=>String(w.id)===c.windowId && w.app===c.appId &&
     (!w.ownerSub||w.ownerSub===owner));
+  const mounted=c=>desktop.root.querySelector('[data-window="'+c.windowId+'"]')?.appView;
   const inspectFiles=c=>c.appId==='files'&&c.id==='inspect-folder';
   const reviewFile=c=>c.appId==='files'&&c.id==='review-open';
   const fileScope=p=>p.fileScopeKey||p.key;
@@ -889,6 +981,7 @@ function assistantCommands(scope){
         const p=await policy();
         if(!current()||!p?.key)return null;
         const commands=registry.list().filter(c=>target(c)&&!assistantOpeningWindows.has(target(c))&&allowed(c,p)&&
+          (!assistantDocumentApps.has(c.appId)||documentReview(c)&&c.documentToken&&mounted(c))&&
           (c.appId!=='files'||(inspectFiles(c)||reviewFile(c)&&filePage(c,p)?.paths.size)&&
             target(c).workspace===desktop.current&&!target(c).minimized&&!target(c).rolled)).map(c=>({...c}));
         if(p.applications===true&&available('files'))commands.push({appId:'files',windowId:'new',id:'inspect-folder'});
@@ -940,8 +1033,9 @@ function assistantCommands(scope){
         }
         if(snapshots.size>=32)snapshots.delete(snapshots.keys().next().value);
         snapshots.set(id,commands.map(c=>({...c,key:p.key,window:target(c),workspace:desktop.current,
-          ...(reviewFile(c)?{page:filePage(c,p)?.token}:{}),fileKey:fileScope(p)})));
-        return {id,...(reviewOffer?{reviewOffer}:{}),commands:commands.map(({appId,windowId,id,description,parameters})=>
+          ...(documentReview(c)?{view:mounted(c)}:{}),...(reviewFile(c)?{page:filePage(c,p)?.token}:{}),fileKey:fileScope(p)})));
+        return {id,...(reviewOffer?{reviewOffer}:{}),...(commands.some(documentReview)?{documentConsent:1}:{}),
+          commands:commands.map(({appId,windowId,id,description,parameters})=>
           ({appId,windowId,id,description,parameters}))};
       }
       if(action!=='execute'||!Number.isInteger(request?.index))return null;
@@ -971,6 +1065,46 @@ function assistantCommands(scope){
         item.documentToken===c.documentToken);
       if(!await verified())return null;
       if(assistantOpeningWindows.has(c.window))return expired;
+      if(documentReview(c)){
+        // Windows with identical titles still have distinct mounts and document tokens.
+        const attached=()=>current()&&target(c)===c.window&&mounted(c)===c.view&&c.window.ownerSub===owner&&
+          c.workspace===desktop.current&&c.window.workspace===c.workspace&&!c.window.minimized&&!c.window.rolled;
+        if(!attached()||!foreground()||!bound())return expired;
+        const stamp=documentStamp(c);
+        if(!stamp)return expired;
+        const ready=()=>attached()&&foreground()&&bound()&&documentStamp(c)===stamp;
+        const invoke=(command,args)=>wait(registry.execute({windowId:c.windowId,command,args,signal,
+          expectedDocumentToken:c.documentToken}));
+        // Metadata is used locally only. Never read document text or cell contents for a preview.
+        let metadata;
+        if(c.appId==='text')metadata=await wait(c.view.inspect());
+        else if(c.appId==='spreadsheet'&&c.id!=='inspect')metadata=await invoke('inspect',{});
+        if(!ready()||!await verified()||!ready())return current()?expired:null;
+        const review=documentConsent(c,args,metadata);
+        if(!review)return expired;
+        const guard=setInterval(()=>{
+          try{if(!ready())stop.abort();}catch{stop.abort();}
+        },150);
+        let approved;
+        try{
+          approved=await wait(host.ui.confirm(review.message,{title:review.title,review,
+            confirmLabel:review.confirmLabel,requireTrustedClick:true,signal}));
+        }finally{clearInterval(guard);}
+        if(!current())return null;
+        if(approved!==true)return {error:'Command was not approved.'};
+        if(!ready()||!await verified()||!ready())return current()?expired:null;
+        const result=await invoke(c.id,args);
+        if(!attached()||!await verified()||!attached())return null;
+        if(!bound()){
+          // Text intentionally switches to a saved copy. Never forward the new
+          // document's metadata through the previous document's consent.
+          return c.appId==='text'&&c.id==='review-save-copy'&&
+            Object.getOwnPropertyDescriptor(result??{},'committed')?.value===true?{committed:true}:null;
+        }
+        const encoded=JSON.stringify(result);
+        if(!attached()||!bound()||!review.mutation&&documentStamp(c)!==stamp)return null;
+        return encoded.length<=65536?JSON.parse(encoded):{error:'Result too large. Request a smaller range.'};
+      }
       if(files){
         if(c.used||assistantFileRequests.has(desktop)||!foreground())return expired;
         const opening=c.windowId==='new';
