@@ -855,6 +855,12 @@ function assistantCommands(scope){
       page.window===target(c)&&page.documentToken===c.documentToken&&page.workspace===desktop.current&&
       performance.now()<page.expires?page:null;
   };
+  const currentPage=async page=>{
+    const mounted=()=>desktop.root.querySelector('[data-window="'+page.window.id+'"]')?.appView;
+    const view=mounted(),state=await view?.inspect?.();
+    return view===mounted()&&state?.hasListing&&!state.disposed&&!state.busy&&
+      state.revision===page.revision&&performance.now()<page.expires&&assistantFilePages.get(desktop)===page;
+  };
   const forecast=c=>c.appId==='weather'&&c.id==='forecast';
   const available=app=>enabledApp(app) && !desktop.windows.some(w=>w.app===app);
   const visible=w=>w&&!w.minimized&&!w.rolled&&w.workspace===desktop.current&&(!desktop.singleApp||desktop.active===w.id);
@@ -915,10 +921,27 @@ function assistantCommands(scope){
         }
         if(!commands.length)return null;
         const id=crypto.randomUUID();
+        let reviewOffer;
+        const index=commands.findIndex(reviewFile);
+        if(index>=0){
+          const command=commands[index],page=filePage(command,p);
+          if(!page||!enabledApp('text')||!await wait(currentPage(page))){
+            commands.splice(index,1);
+          }else if(host.w.app==='ai-chat'&&page.complete&&page.paths.size===1){
+            // A single-use correlation value outside model-visible schemas.
+            const bytes=new TextEncoder().encode(id+'\0'+page.paths.values().next().value);
+            const hash=await crypto.subtle.digest('SHA-256',bytes);
+            const digest=Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
+            reviewOffer={index,revision:page.revision,digest};
+          }
+          const latest=await policy();
+          if(!current()||!commands.length||latest?.key!==p.key||fileScope(latest)!==fileScope(p)||
+             (reviewOffer&&filePage(command,p)!==page))return null;
+        }
         if(snapshots.size>=32)snapshots.delete(snapshots.keys().next().value);
         snapshots.set(id,commands.map(c=>({...c,key:p.key,window:target(c),workspace:desktop.current,
           ...(reviewFile(c)?{page:filePage(c,p)?.token}:{}),fileKey:fileScope(p)})));
-        return {id,commands:commands.map(({appId,windowId,id,description,parameters})=>
+        return {id,...(reviewOffer?{reviewOffer}:{}),commands:commands.map(({appId,windowId,id,description,parameters})=>
           ({appId,windowId,id,description,parameters}))};
       }
       if(action!=='execute'||!Number.isInteger(request?.index))return null;
@@ -960,7 +983,9 @@ function assistantCommands(scope){
         }else{
           const page=filePage(c,{key:c.fileKey});
           if(!page||page.token!==c.page||Object.keys(args).length!==2||
-              !page.paths.has(args.path)||args.revision!==page.revision||!enabledApp('text'))return expired;
+              !page.paths.has(args.path)||args.revision!==page.revision||!enabledApp('text')||
+              !await wait(currentPage(page))||!await verified()||!current()||!foreground()||!bound()||
+              c.used||assistantFileRequests.has(desktop)||filePage(c,{key:c.fileKey})!==page)return expired;
           deadline=page.expires;
         }
         c.used=true;
@@ -1072,7 +1097,7 @@ function assistantCommands(scope){
           const paths=new Set(result.entries.filter(row=>!row.directory&&/\.txt$/i.test(row.path)).map(row=>row.path));
           if(paths.size){
             const token=Symbol();
-            assistantFilePages.set(desktop,{token,paths,revision:result.revision,scope:c.fileKey,dispatcher:snapshots,
+            assistantFilePages.set(desktop,{token,paths,complete:result.total===result.entries.length,revision:result.revision,scope:c.fileKey,dispatcher:snapshots,
               handoff:host.w.app==='ai-chat'&&context.draft===true&&context.listingTicket?
                 {ticket:context.listingTicket,host,session,registry}:null,
               workspace:c.workspace,window:c.window,documentToken:c.documentToken,expires:performance.now()+120000});
@@ -1122,10 +1147,7 @@ function assistantCommands(scope){
     if(!valid())return false;
     const policy=await scope(context);
     if(!valid()||policy?.applications!==true||!policy.fileScopeKey)return false;
-    const mounted=()=>desktop.root.querySelector('[data-window="'+w.id+'"]')?.appView;
-    const view=mounted(),state=await view?.inspect?.();
-    if(!valid()||view!==mounted()||!state?.hasListing||state.disposed||state.busy||
-        state.revision!==page.revision)return false;
+    if(!await currentPage(page)||!valid())return false;
     page.dispatcher=snapshots;
     page.scope=policy.fileScopeKey;
     return true;
