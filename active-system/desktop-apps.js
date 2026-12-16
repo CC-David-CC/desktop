@@ -526,7 +526,7 @@ function chatAssistantBar(host,ctx,valid,resource,selection) {
   };
   let actions=new AbortController();
   const actionSignal=()=>AbortSignal.any([host.signal,actions.signal]);
-  async function launch(query,signal=actionSignal()){
+  async function launch(query,signal=actionSignal(),beside){
     const requested=query.trim().toLowerCase().replace(/^\/?(?:please )?(?:open|launch|start)\s+/,'');
     const matches=[...apps()].filter(([id,name])=>[id,name.toLowerCase()].includes(requested));
     if(matches.length!==1){notice.textContent='Choose an available app by name.';return false;}
@@ -534,7 +534,7 @@ function chatAssistantBar(host,ctx,valid,resource,selection) {
     const approved=await confirmDesktop('Open '+name+'? This does not share a file with the chat.',
       {title:'Open an app',confirmLabel:'Open',signal,requireTrustedClick:true});
     if(!approved||(signal.aborted||!valid())||apps().get(id)!==name)return false;
-    const opened=!!host.desktop.launch(id);
+    const opened=!!host.desktop.launch(id,undefined,undefined,beside);
     notice.textContent=opened?'Opened '+name+'.':'Could not open '+name+'.';
     return opened;
   }
@@ -574,7 +574,7 @@ function chatAssistantBar(host,ctx,valid,resource,selection) {
       const registry=window.codiDesktopCommands;
       const find=()=>registry?.list().filter(c=>c.appId===app&&c.id===id)||[];
       if(!find().length){
-        if(!await launch(app,signal))return;
+        if(!await launch(app,signal,app==='calculator'?host.w:undefined))return;
         for(let i=0;i<40&&valid()&&!find().length;i++)await new Promise(resolve=>setTimeout(resolve,125));
       }
       if((signal.aborted||!valid()))return;
@@ -855,7 +855,7 @@ function assistantCommands(scope){
         // Never redirect an idle offer to a window opened between discovery and dispatch.
         if(!available())return expired;
         const before=new Set(desktop.windows);
-        const opened=desktop.launch('calculator');
+        const opened=desktop.launch('calculator',undefined,undefined,host.w);
         if(!opened||before.has(opened)||opened.app!=='calculator'||!desktop.windows.includes(opened))return expired;
         owned=opened;
         assistantOpeningWindows.add(owned);

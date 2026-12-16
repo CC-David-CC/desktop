@@ -1100,7 +1100,40 @@ class Desktop {
       ||!record||typeof record!=='object'||Array.isArray(record))throw Error('Choose an accessible managed record.');
     return this.launch(app,undefined,Object.freeze({...record}));
   }
-  launch(app,title,recordContext) {
+  // Opt in only for a newly launched companion. Arrange before the first render
+  // so asynchronous app mounting never receives a pending focus request.
+  placeCompanion(origin,child){
+    if(!origin||this.singleApp||this.mobile||this.workWidth()<1100||this.viewport.clientHeight<480)return false;
+    const right=origin.tileSide==='right'||(origin.x+origin.w/2>this.workWidth()/2&&origin.tileSide!=='left');
+    const side=right?'right':'left';
+    if(origin.restore||origin.tileSide!==side){
+      const previous={...windowRect(origin)};
+      for(const key of ['restore','tileSide','tileSlot'])if(key in origin)previous[key]=origin[key];
+      (this.companions??=new WeakMap()).set(child,{origin,side,previous});
+      delete origin.restore;
+      delete origin.tileSlot;
+      origin.tileSide=side;
+    }
+    delete child.restore;
+    child.tileSide=right?'left':'right';
+    child.focusWhenReady=false;
+    return true;
+  }
+  restoreCompanion(child){
+    const placement=this.companions?.get(child);
+    if(!placement)return;
+    this.companions.delete(child);
+    const {origin,side,previous}=placement;
+    // A manual move or resize takes precedence over automatic restoration.
+    if(!this.windows.includes(origin)||origin.workspace!==child.workspace||origin.tileSide!==side||
+       origin.restore||origin.rolled||Number.isInteger(origin.tileSlot))return;
+    delete origin.tileSide;
+    Object.assign(origin,previous);
+  }
+  launch(app,title,recordContext,beside) {
+    // A delayed tool request must not disturb a different foreground app.
+    if(beside&&(this.active!==beside.id||!this.windows.includes(beside)||beside.workspace!==this.current||
+       beside.minimized||beside.rolled||!accountWindow(beside)))return null;
     if(!enabledApp(app)){feedback('This app is not enabled in this test release.');return null;}
     if(app==='motion-studio'&&!signedInSubject()){feedback('Sign in to use Motion Studio.');return null;}
     if(app==='turnover'&&!signedInSubject()){feedback('Sign in to view assigned turnovers.');return null;}
@@ -1134,7 +1167,10 @@ class Desktop {
     this.toggleMaximize(w);
     if(personal)w.ownerSub=personal.ownerSub;
     if(['moodle','open-webui','ai-chat','assistant','account-management','webos-chat','remote-desktop','turnover','town-clerk','motion-studio','mailcraft','ledger','gpu-text','image-studio'].includes(app))w.ownerSub=signedInSubject();
-    this.windows.push(w);this.active=w.id;this.closePopups();this.render();return w;
+    const paired=beside&&this.placeCompanion(beside,w);
+    this.windows.push(w);
+    if(!paired)this.active=w.id;
+    this.closePopups();this.render();return w;
   }
   cancelPendingAppFocus(){
     const active=this.windows.find(w=>w.id===this.active);
@@ -1331,6 +1367,7 @@ class Desktop {
       if(!this.windows.includes(w)||pendingLocalWrite())return;
       if(w.app==='terminal')closeTerminal(w.id);
       if(w.previewBytes)w.previewBytes.fill(0);
+      this.restoreCompanion(w);
       this.windows=this.windows.filter(n=>n.id!==w.id);
       if(this.active===w.id){
         const origin=this.singleApp && w.returnTo!==undefined && this.windows.find(item=>
