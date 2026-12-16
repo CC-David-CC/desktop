@@ -865,7 +865,7 @@ function assistantCommands(scope){
   host.signal.addEventListener('abort',()=>{snapshots.clear();forgetFiles();},{once:true});
   window.addEventListener('webos:assistant-tools-changed',forgetFiles,{signal:host.signal});
 
-  return async (action,request,context)=>{
+  const dispatch=async (action,request,context)=>{
     const registry=window.codiDesktopCommands;
     if(!registry||!live()||!context||context.signal?.aborted)return null;
     const stop=new AbortController();
@@ -1073,6 +1073,8 @@ function assistantCommands(scope){
           if(paths.size){
             const token=Symbol();
             assistantFilePages.set(desktop,{token,paths,revision:result.revision,scope:c.fileKey,dispatcher:snapshots,
+              handoff:host.w.app==='ai-chat'&&context.draft===true&&context.listingTicket?
+                {ticket:context.listingTicket,host,session,registry}:null,
               workspace:c.workspace,window:c.window,documentToken:c.documentToken,expires:performance.now()+120000});
             setTimeout(()=>{if(assistantFilePages.get(desktop)?.token===token)assistantFilePages.delete(desktop);},120000);
           }
@@ -1101,4 +1103,32 @@ function assistantCommands(scope){
       if(owned)assistantOpeningWindows.delete(owned);
     }
   };
+  // Only a locally held object from an approved draft listing can reach this
+  // path. The AI Chat bridge separately verifies the destination with its
+  // broker. Do not renew the Files page, its original timer or any command ID.
+  dispatch.claimListing=async(ticket,context)=>{
+    const page=assistantFilePages.get(desktop),handoff=page?.handoff;
+    if(!ticket||typeof ticket!=='object'||handoff?.ticket!==ticket||handoff.host!==host||
+        handoff.session!==session||host.w.app!=='ai-chat'||page.dispatcher===snapshots)return false;
+    page.handoff=null;
+    page.dispatcher.clear();
+    const w=page.window,registry=handoff.registry;
+    const valid=()=>live()&&context.claimLive()&&!context.signal.aborted&&
+      assistantFilePages.get(desktop)===page&&!assistantFileRequests.has(desktop)&&
+      performance.now()<page.expires&&page.workspace===desktop.current&&
+      [w,host.w].every(win=>win.workspace===desktop.current&&!win.minimized&&!win.rolled)&&
+      (desktop.active===host.w.id||desktop.active===w.id)&&registry===window.codiDesktopCommands&&
+      registry.list().some(c=>reviewFile(c)&&target(c)===w&&c.documentToken===page.documentToken);
+    if(!valid())return false;
+    const policy=await scope(context);
+    if(!valid()||policy?.applications!==true||!policy.fileScopeKey)return false;
+    const mounted=()=>desktop.root.querySelector('[data-window="'+w.id+'"]')?.appView;
+    const view=mounted(),state=await view?.inspect?.();
+    if(!valid()||view!==mounted()||!state?.hasListing||state.disposed||state.busy||
+        state.revision!==page.revision)return false;
+    page.dispatcher=snapshots;
+    page.scope=policy.fileScopeKey;
+    return true;
+  };
+  return dispatch;
 }
