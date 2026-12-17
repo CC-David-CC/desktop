@@ -1,5 +1,21 @@
 # Desktop / Workspace viewer source
 
+## Getting a WebOS update
+
+Leave your desktop open as you work. When a different release is ready, an **Update** button appears in the side panel. Save your work and let running commands finish. Choose **Update**, then **Reload now**. Choose **Later** to keep working. WebOS never reloads an open desktop automatically for an update.
+
+Reloading closes apps in this tab, clears unfinished forms and stops commands in the browser. If you have files in a guest session, transfer them to your account first. A pending save or an editor with unsaved changes can also block an update.
+
+### How each tab checks the release
+
+Desktop reads the small public `assets/desktop/cache-manifest.json` before loading the desktop profile and again after loading the scripts. It checks every five minutes while the tab is visible, on returning to the tab, and when the connection returns. Repeated focus checks within 30 seconds are skipped. A failed check leaves your apps alone.
+
+The manifest's `id` is a 64-character SHA-256 hash of the combined bootstrap script, viewer profile and app catalog. Its optional `release` is the 40-character WebOS parent commit. Change the parent commit for each edition, including updates to desktop code that leave the app catalog unchanged. A change to either value signals an update. The check bypasses the browser cache and sends no account credentials or referring URL. It does not turn on the old offline service worker.
+
+See [how WebOS caches public apps and publishes updates](https://github.com/CC-David-CC/WebOS/blob/webos/qcodex/deploy/PUBLIC-APP-CACHE.md).
+
+## Source history
+
 This independent repository owns the existing Desktop/Workspace viewer, as shown on beta.ksu.codes. It is source organized for future development. No desktop rewrite, recoloring or replacement is intended.
 
 The source lives under `active-system/`, keeping its original paths and bytes:
@@ -12,7 +28,7 @@ The source lives under `active-system/`, keeping its original paths and bytes:
 - `style.css`: existing presentation, including dark workspace/rail and bottom APPs placement.
 - `assets/`: existing icons, wallpaper and captured notices.
 
-All92 retained source/asset files matched the original Desktop-Preview source during the source-organization correction. The later, explicitly authorized ksu.codes integration changes only bootstrap/account/app/lifecycle wiring in bootstrap.js, app.js and desktop-apps.js. The stylesheet, reference data, page entry and artwork remain unchanged. Public Accounts keeps credentials; the viewer receives verified session metadata and a shared account-file capability. The original rail, workspace and window implementation remain the viewer.
+All 92 retained files matched the original Desktop-Preview source during the source-organization correction. The ksu.codes integration added account and app lifecycle handling. This branch also adds the Update control and its styling. Public Accounts keeps credentials. The viewer receives verified session metadata and a shared account-file capability. Desktop retains its original rail, workspace and windows.
 
 The unsolicited replacement formerly under `src/` and its two replacement-only test files have been removed from this working source tree. No replacement archive or backup was created. Ordinary pre-existing Git history has not been rewritten. The misleading `mount`/controller package exports and replacement test command are removed; the existing classic-script viewer is not falsely advertised as an interchangeable ESM mount implementation.
 

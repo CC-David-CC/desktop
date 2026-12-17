@@ -927,6 +927,11 @@ class Desktop {
     const workspaces=button('Workspaces',()=>{const open=this.root.querySelector('.status-popup[data-status-type="workspaces"]');this.closePopups();if(!open)this.showStatus('workspaces',workspaces);},'tray-button workspace-toggle');
     workspaces.title='Workspaces';workspaces.append(icon('network'),make('span','workspace-current',String(this.current+1)));p.append(workspaces);
     p.append(locationControl());
+    const update=textButton('Update',event=>reviewDesktopUpdate?.(event),'webos-update');
+    update.title='WebOS update ready';
+    update.setAttribute('aria-label',update.title);
+    update.setAttribute('aria-haspopup','dialog');
+    p.append(update);
     if(c.volumeButton)tray('volume','Volume','volume');
     const clock=button('Date and time',()=>{const open=this.root.querySelector('.status-popup[data-status-type="clock"]');this.closePopups();if(!open)this.showStatus('clock',clock);},'clock');
     clock.textContent=compactDate(new Date());p.append(clock);
@@ -2550,6 +2555,73 @@ async function initializeWithRecovery(){
   }
 }
 initializeWithRecovery();
+// Keep each open tab on its current code until its user is ready. Only the
+// public release marker goes over the network when checking for updates.
+let reviewDesktopUpdate;
+function watchDesktopRelease(initial,readRelease){
+  const key=version=>version&&version.id+(version.release||'');
+  let baseline=key(initial),offered=null,checking=null,dialog=null,lastCheck=0;
+  const check=async()=>{
+    if(document.hidden||!navigator.onLine)return null;
+    if(checking)return checking;
+    lastCheck=performance.now();
+    checking=readRelease().then(version=>{
+      const found=key(version);
+      if(!found)return null;
+      // An unavailable manifest on startup is not evidence of an update.
+      baseline??=found;
+      const next=found===baseline?null:found;
+      if(next!==offered){
+        offered=next;
+        dialog?.abort();
+        document.documentElement.classList.toggle('webos-update-ready',!!next);
+        if(next&&!$('#feedback').textContent)feedback('WebOS update ready. Save your work first.');
+      }
+      return found;
+    }).finally(()=>{checking=null;});
+    return checking;
+  };
+  reviewDesktopUpdate=async event=>{
+    if(!event.isTrusted||!offered||dialog)return;
+    const session=currentSession,version=offered;
+    const available=()=>{
+      if(document.hidden||!navigator.onLine||desktopLifecycle?.state?.disconnected)return 'Reconnect before reloading.';
+      if(!session||currentSession!==session||sessionEnding||accountTransition||desktopLifecycle?.state?.blocked||
+          document.querySelector('.account-popup form'))return 'Finish signing in or reconnecting first.';
+      if(guestPromotion||temporaryWorkspaces.get(session)?.revision)return 'Keep this tab open. Transfer your guest files before reloading.';
+      if(sessionDirtyWindows().length)return 'Save your changes and wait for saving to finish before reloading.';
+      return '';
+    };
+    const current=dialog=new AbortController();
+    try{
+      const warning=available();
+      if(warning){feedback(warning);return;}
+      // Refresh the public marker before presenting confirmation. No network
+      // wait after the click can race new typing or a switch to another tab.
+      const latest=await check();
+      if(current.signal.aborted||offered!==version)return;
+      if(latest!==version){feedback('Could not check the update. Try again when connected.');return;}
+      const pending=available();
+      if(pending){feedback(pending);return;}
+      const accepted=await confirmDesktop('Save your work first. Reloading closes all apps in this tab, clears unfinished forms and stops commands running in this browser.',{
+        title:'Reload WebOS?',confirmLabel:'Reload now',cancelLabel:'Later',
+        requireTrustedClick:true,signal:current.signal
+      });
+      if(!accepted||current.signal.aborted||offered!==version)return;
+      const changed=available();
+      if(changed){feedback(changed);return;}
+      location.reload();
+    }catch{feedback('Could not check the update. Keep this tab open and try again later.');}
+    finally{dialog=null;}
+  };
+  const foreground=()=>{if(performance.now()-lastCheck>=30000)void check();};
+  document.addEventListener('visibilitychange',check);
+  window.addEventListener('focus',foreground);
+  window.addEventListener('online',check);
+  window.addEventListener('pageshow',event=>{if(event.persisted)void check();});
+  setInterval(check,5*60*1000);
+  void check();
+}
 window.desktopLab={get lifecycle(){return desktopLifecycle?.state??null;},get settings(){return {...settings};},get surfaces(){return surfaces;},get reference(){return reference;},get session(){return currentSession?{id:currentSession.id,kind:currentSession.kind,displayName:currentSession.displayName,localKeyFingerprint:currentSession.localKeyFingerprint}:null;},get guestState(){return guestState;}};
 Object.defineProperty(window.desktopLab,'agentOperations',{get(){return desktopAgentOperations?.bridge;}});
 function syncVisibleViewport(){
