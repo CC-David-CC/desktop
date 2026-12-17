@@ -15,7 +15,12 @@ const textButton=(label,handler,cls='')=>{
   button.addEventListener('click',handler);
   return button;
 };
-const applicationIds={Weather:'weather'},desktopMenu=[{name:'Weather'}];
+const viewerProfile={backgroundTools:['ffmpeg']};
+const applicationIds={Weather:'weather','Open WebUI':'open-webui','AI Chat':'ai-chat',
+  FFmpeg:'ffmpeg',Toggle:'toggle',WordCraft:'wordcraft',Placeholder:'placeholder'};
+const desktopMenu=[{name:'Weather'},{name:'Office',children:[
+  {name:'Open WebUI'},{name:'AI Chat'},{name:'WordCraft'},{name:'Weather'}]},
+  {name:'FFmpeg'},{name:'Placeholder',disabled:true},{name:'Toggle',action:()=>{}},{separator:true}];
 const visibleMenuEntries=x=>x,enabledApp=()=>true,menuDisabledTitle=()=>false,applicationName=(_,title)=>title;
 const hostStop=new AbortController(), events=[], writes=[], requests=[], launches=[];
 const host={signal:hostStop.signal,desktop:{launch:id=>launches.push(id)},w:{}};
@@ -92,6 +97,14 @@ def check(browser, client, width):
     page.add_script_tag(path=str(ROOT / 'desktop-apps.js'))
     page.add_script_tag(content=FIXTURE)
     run = page.evaluate
+    other = ('ai-chat', 'AI Chat') if client == 'open-webui' else ('open-webui', 'Open WebUI')
+    labels = run('bar.launchApps()')
+    assert labels == [{'id': other[0], 'name': other[1]}, {'id': 'weather', 'name': 'Weather'},
+                      {'id': 'wordcraft', 'name': 'WordCraft', 'hint': 'Live text editing'}]
+    assert run('launches') == [] and run('highlights') == 0
+    run("bar.runCommand('/open ' + resource)")
+    run("bar.runCommand('/open FFmpeg')")
+    assert not page.locator('dialog[open]').count()
     menu = page.locator('.chat-menu-panel')
     switch = lambda name: menu.get_by_role('switch', name=name, exact=True)
     button = lambda name: page.get_by_role('button', name=name, exact=True)
@@ -299,10 +312,16 @@ def check(browser, client, width):
     expect(dialog).to_have_count(0)
     assert run('launches') == []
     expect(page.get_by_role('combobox', name='App name')).to_have_value('')
+    # An app whose title begins with "Open" must keep its full name.
+    page.evaluate("title => { void bar.runCommand('/open ' + title); }", other[1])
+    expect(dialog).to_contain_text('Open ' + other[1] + '?')
+    dialog.get_by_role('button', name='Open', exact=True).click()
+    assert run('launches') == [other[0]]
     page.set_viewport_size({'width': 390, 'height': 760})
     toggle.click()
     expect(menu).to_be_visible()
     run('hostStop.abort()')
+    assert run('bar.launchApps()') == []
     assert run('!frame.inert && !bar.sources.childElementCount && !meter.inert')
     assert not errors, errors
     page.close()

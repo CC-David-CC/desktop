@@ -500,6 +500,24 @@ body { background: var(--desktop-surface); }
 .chat-menu-launch label { grid-column: 1/-1; font-weight: 600; }
 .chat-menu-launch input { min-width: 0; background: var(--chat-paper); font-size: 16px; }
 .chat-menu-launch input::placeholder { color: var(--chat-muted); }
+.chat-live-options { margin: 14px 0 0; border-top: 1px solid var(--chat-line); }
+.chat-live-options h4 { margin: 12px 0 6px; font-size: 16px; }
+.chat-live-choice { padding: 10px; margin: 8px 0; border-radius: 8px; background: var(--chat-paper); }
+.chat-live-choice button { width: 100%; margin-top: 8px; }
+.chat-assistant-bar .chat-menu-editor { width: 100%; margin-top: 6px; text-align: start; }
+.chat-live-strip {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: 3px;
+  padding: 6px 12px;
+  background: var(--chat-tint);
+  border-inline-start: 4px solid var(--chat-accent);
+}
+.chat-live-strip strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--chat-accent); }
+.chat-live-strip > div { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.chat-assistant-bar .chat-live-strip button { flex: 1; min-width: 56px; padding: 5px 7px; }
+.chat-assistant-bar .chat-live-strip button:last-child { background: var(--chat-accent); color: #103d34; }
+.chat-short .chat-live-strip { font-size: 14px; padding-block: 3px; }
 .chat-menu-sources :is(button,input) { max-width: 100%; }
 .chat-menu-sources ul { max-height: min(220px,34dvh); overflow: auto; }
 .chat-assistant-settings { color-scheme: dark; font: 15px/1.45 system-ui,sans-serif; }
