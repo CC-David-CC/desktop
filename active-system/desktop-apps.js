@@ -683,7 +683,12 @@ function chatAssistantBar(host,ctx,valid,resource,selection) {
     }catch(error){if(!signal.aborted&&valid())notice.textContent=error.message;}
   }
   bar.runCommand=runCommand;
-  bar.clearContext=()=>{actions.abort();actions=new AbortController();notice.textContent='';inspect.clear();};
+  let sidebar;
+  bar.clearContext=()=>{
+    actions.abort();actions=new AbortController();notice.textContent='';input.value='';
+    inspect.clear();
+    sidebar?.reset();
+  };
   notice.style.cssText='max-height:6rem;overflow:auto;overflow-wrap:anywhere';
   const input=make('input');input.placeholder='Open an app…';input.setAttribute('aria-label','App name');
   const list=make('datalist');list.id='chat-apps-'+crypto.randomUUID();input.setAttribute('list',list.id);
@@ -691,8 +696,346 @@ function chatAssistantBar(host,ctx,valid,resource,selection) {
   input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();void launch(input.value);}};
   const inspect=assistantEditor(host,ctx,valid,resource,selection,bar);
   bar.title='In chat, use /open Calculator, /calculate 6*7, /files or /weather London.';
-  bar.append(textButton('Assistant',()=>inspect().catch(()=>notice.textContent='Could not load assistant settings.')),input,list,textButton('Open',()=>launch(input.value)),notice);
+  const assistant=textButton('Assistant',()=>inspect().catch(()=>notice.textContent='Could not load assistant settings.'));
+  const open=textButton('Open',()=>launch(input.value));
+  bar.append(assistant,input,list,open,notice);
+  // Older launchers keep the original toolbar. Only the current wrappers opt in.
+  bar.attachLayout=(element,frame)=>{
+    if(sidebar || !valid() || frame.parentElement!==element || bar.parentElement!==element)return;
+    sidebar=installChatSidebar({bar,element,frame,host,ctx,valid,resource,selection,notice,assistant,input,list,open});
+  };
   return bar;
+}
+
+// The iframe must remain mounted beside the bar. Moving it, even between
+// two connected parents, reloads the chat and loses unsent messages.
+function installChatSidebar({bar,element,frame,host,ctx,valid,resource,selection,notice,assistant,input,list,open}){
+  const {signal}=host;
+  const app=resource==='open-webui'?'Open WebUI':'AI Chat';
+  const current=()=>!signal.aborted && valid() && bar.parentElement===element && frame.parentElement===element;
+  const identify=node=>(node.id='chat-'+crypto.randomUUID());
+  const help=text=>make('p','chat-menu-help',text);
+  const section=title=>{
+    const node=make('section','chat-menu-section');
+    node.append(make('h3','',title));
+    return node;
+  };
+  element.classList.add('desktop-chat');
+  element.style.display='grid';
+  bar.style.cssText='';
+  bar.removeAttribute('title');
+  const summary=make('div','chat-menu-summary');
+  const toggle=textButton('Sources and tools',()=>show(true),'chat-menu-toggle');
+  const count=make('span','chat-menu-count');
+  summary.append(toggle,count);
+  const backdrop=make('div','chat-menu-backdrop');
+  backdrop.setAttribute('aria-hidden','true');
+  const panel=make('aside','chat-menu-panel');
+  toggle.setAttribute('aria-controls',identify(panel));
+  const head=make('div','chat-menu-heading');
+  const title=make('h2','','Sources and tools');
+  panel.setAttribute('aria-labelledby',identify(title));
+  const close=textButton('Close',()=>show(false),'chat-menu-secondary');
+  head.append(title,close);
+  notice.className='chat-menu-notice';
+  const content=make('div','chat-menu-scroll');
+  const files=section('Files in this chat');
+  bar.sources=make('div','chat-menu-sources');
+  files.append(bar.sources);
+  const controls=make('div','chat-menu-controls');
+  const scope=make('p','chat-menu-scope');
+  const refresh=textButton('Refresh',()=>{if(!busy)reload(true);},'chat-menu-secondary');
+  const status=make('p','chat-menu-status');
+  status.setAttribute('role','status');
+  controls.append(scope,refresh,status);
+  const switches=new Map();
+  function setting(key,label,detail){
+    const group=make('div','chat-menu-setting');
+    const button=textButton(label,()=>save(key),'chat-menu-switch');
+    button.setAttribute('role','switch');
+    button.setAttribute('aria-checked','false');
+    const state=make('span','chat-menu-state','…');
+    state.setAttribute('aria-hidden','true');
+    button.replaceChildren(make('span','',label),state);
+    const hint=help(detail);
+    button.setAttribute('aria-describedby',identify(hint));
+    group.append(button,hint);
+    switches.set(key,{button,state,label});
+    return group;
+  }
+  const sources=section('What chat can use');
+  sources.append(setting('search','OpenViking search',
+    'Find relevant passages in files. With search off, chat can still read attached files directly.'),
+    setting('preferences','Saved information',
+    'Use your profile, memories and saved prompts from Assistant.'),assistant);
+  assistant.className='chat-menu-assistant';
+  assistant.title='Manage your profile, memories and prompts for both chats';
+  const tools=section('Tools');
+  tools.append(setting('calculator','Calculator','Let chat do math automatically.'),
+    setting('applications','Ask to use apps','Off blocks app requests. On lets chat ask before using Weather, Files or other apps.'));
+  const launch=make('div','chat-menu-launch');
+  const label=make('label','','Open an app yourself');
+  label.htmlFor=identify(input);
+  input.placeholder='Try Weather';
+  launch.append(label,input,list,open);
+  tools.append(launch);
+  content.append(files,controls,sources,tools);
+  const jump=make('nav','chat-menu-jump');
+  jump.setAttribute('aria-label','Go to a section');
+  for(const [name,part] of [['Files',files],['Settings',controls],['Tools',tools]]){
+    const target=part.querySelector('h3')||scope;
+    target.tabIndex=-1;
+    const shortcut=textButton(name,()=>{
+      content.scrollTop+=part.getBoundingClientRect().top-content.getBoundingClientRect().top;
+      target.focus({preventScroll:true});
+    });
+    shortcut.setAttribute('aria-controls',identify(part));
+    jump.append(shortcut);
+  }
+  panel.append(head,jump,notice,content);
+  bar.replaceChildren(summary,backdrop,panel);
+  bar.setSourceCount=(n,kind)=>{
+    if(kind==='checking')count.textContent='Checking…';
+    else if(!Number.isSafeInteger(n) || n<0)count.textContent='';
+    else count.textContent=kind==='shared'?n+' shared':(n===1?'1 file':n+' files');
+  };
+
+  // A missing thread reply must never become permission to change defaults.
+  // No selected text, file contents or saved memories are fetched by opening the menu.
+  let ready=false, version=0, busy=false, dirty=false, model;
+  const live=id=>id===version && current();
+  async function thread(){
+    const target=await selection({settingsOnly:true});
+    if(!target || !Object.hasOwn(target,'thread'))throw Error();
+    if(target.thread===undefined)return 'default';
+    if(typeof target.thread!=='string' || /^0{8}-(?:0{4}-){3}0{12}$/.test(target.thread) ||
+      !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(target.thread))throw Error();
+    return target.thread;
+  }
+  function pair(data,kind){
+    const keys=kind==='tools'?['calculator','applications']:['search','preferences'];
+    if(!data || keys.some(key=>typeof data[key]!=='boolean'))throw Error();
+    const result=Object.fromEntries(keys.map(key=>[key,data[key]]));
+    if(kind==='tools'){
+      if(typeof data.revision!=='string' || !data.revision)throw Error();
+      result.revision=data.revision;
+    }
+    return result;
+  }
+  function paint(message='',error=false){
+    const inside=panel.contains(document.activeElement);
+    scope.textContent=model?(model.thread==='default'?app+' defaults':'This conversation only'):
+      (error?'Settings unavailable':'Checking settings…');
+    status.textContent=message;
+    status.classList.toggle('chat-menu-error',error);
+    // A native disabled button drops focus on refresh. Keep Escape and
+    // keyboard navigation inside the drawer during the round trip.
+    refresh.setAttribute('aria-disabled',String(busy));
+    for(const [key,{button,state}] of switches){
+      const value=model?.options[key]??model?.tools[key];
+      button.disabled=!model || busy;
+      button.setAttribute('aria-checked',String(value===true));
+      state.textContent=value===undefined?(error?'?':'…'):(value?'On':'Off');
+    }
+    if(inside && drawer && document.activeElement===document.body)refresh.focus({preventScroll:true});
+  }
+  function finish(id){
+    if(!live(id))return;
+    busy=false;
+    if(dirty && !panel.hidden)void read();
+  }
+  async function read(){
+    if(!current() || panel.hidden)return;
+    if(busy){dirty=true;return;}
+    const id=version;
+    dirty=false;
+    busy=true;
+    model=undefined;
+    paint();
+    try{
+      const key=await thread();
+      if(!live(id))return;
+      const params={resource,thread:key};
+      const [options,tools]=await Promise.all(['options','tools'].map(name=>ctx.files.request('assistant-'+name,params)));
+      if(!live(id) || await thread()!==key || !live(id))throw Error();
+      if(dirty)return;
+      model={thread:key,options:pair(options,'options'),tools:pair(tools,'tools')};
+      ready=true;
+      busy=false;
+      paint();
+    }catch{
+      if(!live(id) || dirty)return;
+      busy=false;
+      paint('Open a chat, then select Refresh.',true);
+    }finally{finish(id);}
+  }
+  let announcing=false;
+  const changed=()=>{
+    if(announcing || !ready)return;
+    if(panel.hidden){dirty=true;return;}
+    void read();
+  };
+  for(const type of ['webos:assistant-tools-changed','webos:assistant-options-changed'])
+    window.addEventListener(type,changed,{signal});
+  async function save(key){
+    if(!current() || !model || busy || panel.hidden)return;
+    const before=model, id=version;
+    const kind=Object.hasOwn(before.tools,key)?'tools':'options';
+    const params={resource,thread:before.thread};
+    const desired={...before[kind],[key]:!before[kind][key]};
+    const control=switches.get(key);
+    const focused=document.activeElement===control.button;
+    busy=true;
+    paint('Saving…');
+    try{
+      if(await thread()!==before.thread || !live(id))throw Error();
+      // Recheck the displayed pair before submitting it. The server also
+      // compares it under a lock in case another device saves concurrently.
+      const fresh=pair(await ctx.files.request('assistant-'+kind,params),kind);
+      if(!live(id) || Object.keys(fresh).some(k=>fresh[k]!==before[kind][k]) ||
+         await thread()!==before.thread || !live(id))throw Error();
+      const expected=kind==='options'?{expected:before.options}:{};
+      const result=await ctx.files.request('assistant-set-'+kind,{...params,...desired,...expected});
+      // If the user left and returned while a write committed, even this
+      // instance must reload. A newly read default can affect another chat.
+      announcing=live(id);
+      try{window.dispatchEvent(new Event('webos:assistant-'+kind+'-changed'));}finally{announcing=false;}
+      if(!live(id) || await thread()!==before.thread || !live(id))throw Error();
+      if(dirty)return;
+      model[kind]=pair(result,kind);
+      if(model[kind][key]!==desired[key])throw Error();
+      busy=false;
+      paint(control.label+' is '+(desired[key]?'on.':'off.'));
+      if(focused && [document.body,refresh].includes(document.activeElement) && !panel.hidden)
+        control.button.focus({preventScroll:true});
+    }catch{
+      if(!live(id))return;
+      model=undefined;
+      busy=false;
+      paint('Could not confirm this change. Refresh to check before trying again.',true);
+      if(!panel.hidden)content.scrollTop=controls.offsetTop-files.offsetTop;
+    }finally{finish(id);}
+  }
+
+  // Wide chats dock on the right. A compact chat opens a drawer only on
+  // request. Remember a wide-window preference for this instance alone.
+  let wide, dock=true, drawer=false;
+  const inert=new Map();
+  function shield(){
+    if(drawer && !wide){
+      for(const node of element.children)if(node!==bar && !inert.has(node)){
+        inert.set(node,node.inert);
+        node.inert=true;
+      }
+    }else{
+      for(const [node,was] of inert)node.inert=was;
+      inert.clear();
+    }
+  }
+  function layout(){
+    const overlay=!wide && drawer;
+    const visible=wide?dock:overlay;
+    element.classList.toggle('chat-docked',wide && dock);
+    element.classList.toggle('chat-drawer',overlay);
+    summary.hidden=wide && dock;
+    summary.inert=overlay;
+    panel.hidden=!visible;
+    backdrop.hidden=!overlay;
+    toggle.setAttribute('aria-expanded',String(visible));
+    panel.setAttribute('role',overlay?'dialog':'complementary');
+    if(overlay)panel.setAttribute('aria-modal','true');
+    else panel.removeAttribute('aria-modal');
+    close.textContent=wide?'Hide':'Close';
+    close.setAttribute('aria-label',close.textContent);
+    if(visible)jump.after(notice);
+    else summary.after(notice);
+    shield();
+  }
+  function reload(filesToo=false){
+    if(!current())return;
+    if(filesToo)bar.sources.dispatchEvent(new Event('webos:sources-refresh'));
+    void read();
+  }
+  function show(on){
+    if(!current())return;
+    if(wide)dock=on;
+    else drawer=on;
+    const wasOpen=!panel.hidden;
+    layout();
+    if(on && !wasOpen){
+      content.scrollTop=0;
+      reload(true);
+      close.focus({preventScroll:true});
+    }else if(!on)toggle.focus({preventScroll:true});
+  }
+  function resize(){
+    if(!current() || !element.clientWidth || !element.clientHeight)return;
+    element.classList.toggle('chat-short',element.clientHeight<420);
+    const size=element.clientWidth>=980 && element.clientHeight>=370;
+    if(wide===size)return;
+    const first=wide===undefined;
+    const focus=bar.contains(document.activeElement);
+    wide=size;
+    drawer=false;
+    layout();
+    if(focus)(panel.hidden?toggle:close).focus({preventScroll:true});
+    if(!panel.hidden && ready)reload(!first);
+  }
+  panel.addEventListener('keydown',event=>{
+    if(event.defaultPrevented)return;
+    if(event.key==='Escape'){
+      event.preventDefault();
+      event.stopPropagation();
+      show(false);
+    }else if(drawer && event.key==='Tab'){
+      const items=[...panel.querySelectorAll('button,input,summary,select,textarea,a[href],[tabindex]')]
+        .filter(node=>node.tabIndex>=0 && !node.disabled && node.getClientRects().length);
+      const from=event.shiftKey?items[0]:items.at(-1);
+      if(document.activeElement===from){
+        event.preventDefault();
+        (event.shiftKey?items.at(-1):items[0])?.focus();
+      }
+    }
+  },{signal});
+  backdrop.addEventListener('click',()=>show(false),{signal});
+  bar.openMenu=()=>show(true);
+  bar.closeMenu=()=>{if(drawer)show(false);};
+  bar.contextReady=()=>{
+    if(!current() || ready)return;
+    ready=true;
+    if(!panel.hidden && !busy)void read();
+  };
+  panel.hidden=true;
+  backdrop.hidden=true;
+  paint();
+  layout();
+  resize();
+  const dimensions=new ResizeObserver(resize);
+  dimensions.observe(element);
+  const children=new MutationObserver(shield);
+  children.observe(element,{childList:true});
+  function reset(){
+    version++;
+    ready=busy=dirty=false;
+    model=undefined;
+    paint();
+    bar.setSourceCount(null);
+    content.scrollTop=0;
+    if(drawer){
+      drawer=false;
+      layout();
+    }
+  }
+  signal.addEventListener('abort',()=>{
+    dimensions.disconnect();
+    children.disconnect();
+    reset();
+    shield();
+    bar.sources.replaceChildren();
+    notice.textContent='';
+    input.value='';
+  },{once:true});
+  return {reset};
 }
 
 // Keep the account editor identical in both chat dialogs and the desktop window.
@@ -700,7 +1043,7 @@ function assistantEditor(host,ctx,valid,resource,selection,bar,panel){
   const inline=!!panel;
   const dialog=panel||make('dialog');
   if(!inline){
-    dialog.className='codi-confirm-dialog';
+    dialog.className='codi-confirm-dialog chat-assistant-settings';
     dialog.style.cssText='width:min(32rem,90vw);max-height:80vh;overflow:auto';
     host.signal.addEventListener('abort',()=>dialog.remove(),{once:true});
   }
@@ -731,7 +1074,7 @@ function assistantEditor(host,ctx,valid,resource,selection,bar,panel){
       if((await context()).thread!==target.thread)throw Error();
       if(version!==epoch)return;
       selected=target;options=settings;state=profile;
-      bar.querySelector('[role=status]').textContent='';
+      (bar.querySelector('.chat-menu-notice') || bar.querySelector('[role=status]')).textContent='';
       status.textContent='';render();
     }catch(error){if(version===epoch)throw error;}
     finally{if(version===epoch)busy=false;}
@@ -778,8 +1121,13 @@ function assistantEditor(host,ctx,valid,resource,selection,bar,panel){
           busy=true;group.disabled=true;
           try{
             if(!await same(version))throw Error();
-            options=await ctx.files.request('assistant-set-options',{resource,thread:selected.thread||'default',...options,[key]:box.checked});
+            const params={resource,thread:selected.thread||'default'};
+            const fresh=await ctx.files.request('assistant-options',params);
+            if(fresh.search!==options.search || fresh.preferences!==options.preferences || !await same(version))throw Error();
+            const result=await ctx.files.request('assistant-set-options',{...params,...options,[key]:box.checked,expected:options});
+            window.dispatchEvent(new Event('webos:assistant-options-changed'));
             if(!await same(version))throw Error();
+            options=result;
             group.disabled=false;
           }catch{if(version!==epoch)return;box.checked=options[key];status.textContent='Could not verify this change. Reopen settings.';}
           finally{if(version===epoch)busy=false;}

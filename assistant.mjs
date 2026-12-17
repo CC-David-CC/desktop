@@ -60,11 +60,15 @@ export function mount(host) {
         if (!group.isConnected || group.disabled) return;
         group.disabled = true;
         try {
-          options = await ctx.files.request('assistant-set-options', {...params, ...options, [key]:box.checked});
+          const fresh = await ctx.files.request('assistant-options', params);
+          if (!valid() || !group.isConnected || defaults.inert) return;
+          if (fresh.search !== options.search || fresh.preferences !== options.preferences) throw Error();
+          options = await ctx.files.request('assistant-set-options', {...params, ...options, [key]:box.checked, expected:options});
+          window.dispatchEvent(new Event('webos:assistant-options-changed'));
           if (valid()) status.textContent = title+' defaults saved.';
         } catch {
           box.checked = options[key];
-          status.textContent = 'Unable to save '+title+' defaults.';
+          status.textContent = 'Unable to save '+title+' defaults. Reload saved settings and try again.';
         } finally {
           if (!valid()) dispose();
           group.disabled = false;

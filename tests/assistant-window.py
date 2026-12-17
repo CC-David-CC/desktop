@@ -31,7 +31,11 @@ with sync_playwright() as pw:
         if (p.thread!=='default') throw Error('Unexpected thread');
         const app=p.resource;
         if (op==='assistant-options') return settings[app]||{preferences:true,search:true};
-        if (op==='assistant-set-options') return settings[app]={preferences:p.preferences,search:p.search};
+        if (op==='assistant-set-options') {
+          const prior=settings[app]||{preferences:true,search:true};
+          if(p.expected?.preferences!==prior.preferences || p.expected?.search!==prior.search)throw Error('Conflict');
+          return settings[app]={preferences:p.preferences,search:p.search};
+        }
         if (op==='assistant-tools') return policies[app]||{revision:'0',calculator:false,applications:false};
         if (op==='assistant-set-tools') {
           if (pause) await new Promise(resolve=>{resume=resolve;});
@@ -55,7 +59,7 @@ with sync_playwright() as pw:
     }""")
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     assert not page.evaluate("calls.includes('assistant-tools')")
-    refresh = page.get_by_text('Reload saved settings')
+    refresh = page.get_by_role('button', name='Reload saved settings', exact=True)
     name = page.get_by_label('Assistant name')
     expect(name).to_have_value('Original')
     page.evaluate('offline=true')
@@ -69,6 +73,16 @@ with sync_playwright() as pw:
     web = page.get_by_role('group', name='Open WebUI')
     ai.get_by_label('Search attachments').tap()
     expect(web.get_by_label('Search attachments')).to_be_checked()
+    assert page.evaluate("settings['ai-chat']?.search===false")
+    # Another window revoked use of saved information after this editor opened.
+    page.evaluate("settings['open-webui']={preferences:false,search:true}")
+    web.get_by_label('Search attachments').tap()
+    expect(page.get_by_text('Unable to save Open WebUI', exact=False)).to_be_visible()
+    assert page.evaluate("!settings['open-webui'].preferences && settings['open-webui'].search")
+    refresh.tap()
+    expect(web.get_by_label('Use profile')).not_to_be_checked()
+    web.get_by_label('Search attachments').tap()
+    assert page.evaluate("!settings['open-webui'].preferences && !settings['open-webui'].search")
     ai.get_by_text('Browser tools').tap()
     calc = ai.get_by_label('Allow Calculator')
     expect(calc).not_to_be_checked()

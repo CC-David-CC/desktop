@@ -2,6 +2,26 @@
 
 Choose **Office → Open WebUI** after signing in. A guest following the Open WebUI link should see **Sign in to use Open WebUI**. Cancel returns to the desktop. AI Chat and MailCraft have their own sign-in prompts.
 
+## Sources and tools in signed-in chats
+
+Open **AI Chat** or **Open WebUI**. A chat area at least 980 pixels wide and 370 pixels high starts with a panel on the right. **Hide** collapses it. In smaller windows use **Sources and tools** above the chat. **Close**, Escape or a click outside closes the drawer. **Files**, **Settings** and **Tools** move to the corresponding section.
+
+The [OpenViking walkthrough](https://github.com/CC-David-CC/open-webui/blob/webos/assistant-sidebar/webos/USING-OPENVIKING.md) includes practice notices and steps for both clients. The signed-in **Assistant** window manages the shared profile, memories, prompt skills and each app’s defaults.
+
+### Integration and local checks
+
+A launcher calls `bar.attachLayout(element, frame)` after placing the bar and iframe directly inside the window content. Keeping the iframe mounted preserves the draft and Desktop focus tracking. The launcher owns `bar.sources` and handles `webos:sources-refresh`. It calls `bar.contextReady()` after confirming the conversation and `bar.clearContext()` on navigation and reload. A separate settings-only selection returns the confirmed thread without copying highlighted text. Only an explicit new-chat reply can address defaults.
+
+Settings load when the menu is visible. Option writes include the pair the user saw and browser tool writes include a revision. Both are rechecked by the service. The desktop invalidates controls on navigation, discards late replies and refreshes on a late committed write. File access and tool execution remain subject to their existing conversation and confirmation checks.
+
+Run these sealed tests with Python, Playwright and Chromium installed. Set `CHROMIUM` to use a local executable.
+
+```sh
+python3 tests/assistant-sidebar.py
+python3 tests/assistant-window.py
+node --test tests/chat-launch-feedback.test.mjs
+```
+
 ## Browser checks on 2026-12-15
 
 Chromium rendered the Desktop guest launch controls with both Intel UHD Graphics 620 (Mesa OpenGL) and SwiftShader (software Vulkan). The sign-in form, cancellation and blocked launch feedback worked at 1366×768, 820×1180, 390×844 and 320×640. The test used an isolated browser context with the candidate Desktop script and the existing site assets.
