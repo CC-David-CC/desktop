@@ -1074,7 +1074,8 @@ function installChatSidebar({bar,element,frame,host,ctx,valid,resource,selection
 // One foreground chat can work live with one particular editor. This is
 // intentionally local to these mounts and never part of a saved layout.
 const craftSessions=new WeakMap(),craftOwners=new WeakMap();
-const craftNames={wordcraft:'WordCraft',gridcraft:'GridCraft',pdfcraft:'PdfCraft'};
+const craftNames={wordcraft:'WordCraft',gridcraft:'GridCraft',pdfcraft:'PdfCraft',
+  notebook:'Python Notebook','terminal-arm64':'Terminal (ARM64)'};
 const editorReturns=new WeakMap();
 function editorReturn(host,w,signal){
   const {desktop}=host;
@@ -1107,6 +1108,12 @@ function craftActivity(id,args,done=false){
     case 'pdf-inspect-pages':return done?'Read page details':'Reading page details…';
     case 'pdf-go-to-page':return (done?'Showing page ':'Opening page ')+args.page;
     case 'pdf-rotate-page':return (done?'Rotated page ':'Rotating page ')+args.page+' '+args.direction;
+    case 'notebook-read':return done?'Read the selected cell':'Reading the selected cell…';
+    case 'notebook-write':return done?'Changed the selected cell':'Changing the selected cell…';
+    case 'notebook-run':return done?'Started the selected cell':'Running the selected cell…';
+    case 'notebook-output':return done?'Read the cell output':'Reading the cell output…';
+    case 'terminal-send':return done?'Sent input to the terminal':'Typing in the terminal…';
+    case 'terminal-read':return done?'Read the terminal screen':'Reading the terminal screen…';
   }
 }
 function installLiveEditing({host,ctx,resource,thread,current,tools,settings,help,notice,compact,apps,openEditor}){
@@ -1116,7 +1123,8 @@ function installLiveEditing({host,ctx,resource,thread,current,tools,settings,hel
   const title=make('strong'),state=make('span'),buttons=make('div');
   state.setAttribute('role','status');
   let grant,active=0;
-  const stop=textButton('Stop',()=>end('Live editing stopped.'));
+  const stop=textButton('Stop',()=>end(isProgram(grant?.w.app)?
+    'Disconnected. Programs already started can keep running.':'Live editing stopped.'));
   const undoButton=textButton('Undo',event=>{if(event.isTrusted)void historyStep('undo');});
   const redoButton=textButton('Redo',event=>{if(event.isTrusted)void historyStep('redo');});
   undoButton.title='Undo the last change in the open editor, made by you or chat';
@@ -1152,7 +1160,7 @@ function installLiveEditing({host,ctx,resource,thread,current,tools,settings,hel
   }
   async function historyStep(direction){
     const captured=grant;
-    if(!captured?.valid()||captured.busy||!captured.begin('history',{direction}))return;
+    if(!captured?.valid()||isProgram(captured.w.app)||captured.busy||!captured.begin('history',{direction}))return;
     captured.pending?.abort();
     try{
       await captured.editor.history(direction,captured);
@@ -1229,7 +1237,9 @@ function installLiveEditing({host,ctx,resource,thread,current,tools,settings,hel
           g.busy=false;
           if(!g.valid())return;
           undoButton.disabled=redoButton.disabled=false;
-          if(!g.manual)state.textContent='Check the editor. The action could not be confirmed.';
+          if(!g.manual)state.textContent=isProgram(w.app)?
+            'Check the app before asking again. Code may still be running.':
+            'Check the editor. The action could not be confirmed.';
         },end(message){if(grant===g)end(message);}};
       grant=g;
       editor.onInput?.(g.takeOver,lifetime);
@@ -1240,8 +1250,11 @@ function installLiveEditing({host,ctx,resource,thread,current,tools,settings,hel
       title.textContent='Live · '+craftNames[w.app]+' · '+(file.path||'Window '+w.id);
       title.title=title.textContent;
       strip.hidden=false;
+      undoButton.hidden=redoButton.hidden=isProgram(w.app);
+      view.title=isProgram(w.app)?'Open the app and take over from chat':'Open the editor and take over from chat';
       undoButton.disabled=redoButton.disabled=false;
-      state.textContent='Ready. Tell chat what to change.';
+      state.textContent=w.app==='notebook'?'Ready. Ask about the selected code cell.':
+        w.app==='terminal-arm64'?'Ready. Ask chat what to type or read.':'Ready. Tell chat what to change.';
       paint();
       compact();
       // The button names the layout change. Never move windows again while editing.
@@ -1266,7 +1279,7 @@ function installLiveEditing({host,ctx,resource,thread,current,tools,settings,hel
     box.hidden=false;
     box.append(make('h4','','Live editing'));
     if(!choices.length){
-      box.append(help('Work beside chat. Open an editor, then come back here to choose the document to share.'));
+      box.append(help('Open an app, then come back here to choose which window to share.'));
       const availableApps=apps?.();
       for(const [app,label] of Object.entries(craftNames)){
         if(!availableApps?.has(app))continue;
@@ -1284,7 +1297,8 @@ function installLiveEditing({host,ctx,resource,thread,current,tools,settings,hel
     if(!model){box.append(help('Checking app permissions…'));return;}
     if(!model.tools.applications){box.append(help('Turn on Ask to use apps above to choose an editor.'));return;}
     if(model.thread==='default'){box.append(help('Send your first message or open a saved conversation, then choose an editor here.'));return;}
-    box.append(help('Let this chat read and edit one open document without asking each time. Undo and Redo work on your edits and chat’s, in order. Stop at any time or switch chats.'));
+    if(choices.some(({w})=>!isProgram(w.app)))
+      box.append(help('Let this chat read and edit one open document without asking each time. Undo and Redo work on your edits and chat’s, in order. Stop at any time or switch chats.'));
     if(desktop.singleApp)box.append(help('Stay in chat while it edits. Choose View to take over, then Back to chat to continue.'));
     box.append(help(resource==='open-webui'?
       'Chat can make and check a change in up to six steps. Each model call can cost CC. Check the receipt below the reply.':
@@ -1292,7 +1306,7 @@ function installLiveEditing({host,ctx,resource,thread,current,tools,settings,hel
     for(const {w,editor,file} of choices){
       const card=make('div','chat-live-choice');
       const name=make('strong','',craftNames[w.app]+' · Window '+w.id);
-      const label=make('div','',file.path||'Untitled');
+      const label=make('div','',file.path||(w.app==='terminal-arm64'?'Browser session':'Untitled'));
       label.dir='auto';
       card.append(name,label);
       if(craftOwners.has(w)){
@@ -1303,10 +1317,14 @@ function installLiveEditing({host,ctx,resource,thread,current,tools,settings,hel
       if(w.app==='wordcraft')card.append(help('Text shared with chat may include hidden text or tracked changes.'));
       if(w.app==='gridcraft'&&file.path)card.append(help('AutoSave can update this workbook, including changes you undo or redo.'));
       if(w.app==='pdfcraft')card.append(help('Share page details, turn pages and rotate a page. Text and images stay private.'));
+      if(w.app==='notebook')card.append(help('Chat can read, replace and run the selected Python cell and read its text output. Code runs with the notebook’s access to your browser and files.'));
+      if(w.app==='terminal-arm64')card.append(help('Chat can read the terminal screen and send commands to this browser session. Commands can change or delete your WebOS Files in /workspace.'));
+      if(isProgram(w.app))card.append(help('Allow this chat until you stop or switch chats. Keep private data off screen. Stop blocks new actions. Code already running can continue.'));
       const beside=!!desktop.placeCompanion&&!desktop.singleApp&&!desktop.mobile&&
         desktop.workWidth()>=1100&&desktop.viewport.clientHeight>=480&&
         !(chat.tileSide&&w.tileSide&&chat.tileSide!==w.tileSide);
-      const button=textButton(beside?'Edit live side by side':'Start live editing',event=>{
+      const permission=w.app==='notebook'?'Allow Python control':w.app==='terminal-arm64'?'Allow terminal control':null;
+      const button=textButton(permission?(permission+(beside?' side by side':'')):beside?'Edit live side by side':'Start live editing',event=>{
         if(event.isTrusted&&button.isConnected&&current())void start(w,editor,file,model,beside);
       });
       button.setAttribute('aria-label',button.textContent+' in '+name.textContent+' · '+label.textContent);
@@ -1546,11 +1564,15 @@ const reviewVisibility=new WeakMap(),approvedReviews=new WeakMap(),craftEditors=
 const craftTools=Object.freeze({
   wordcraft:['read-document','insert-text','select-text','format-selection','move-cursor','word-history'],
   gridcraft:['grid-read-cells','grid-set-cell','grid-set-cells','grid-format-cells','grid-select-cells','grid-history'],
-  pdfcraft:['pdf-inspect-pages','pdf-go-to-page','pdf-rotate-page','pdf-history']
+  pdfcraft:['pdf-inspect-pages','pdf-go-to-page','pdf-rotate-page','pdf-history'],
+  notebook:['notebook-read','notebook-write','notebook-run','notebook-output'],
+  'terminal-arm64':['terminal-send','terminal-read']
 });
+const isProgram=id=>id==='notebook'||id==='terminal-arm64';
 const isCraftApp=id=>Object.hasOwn(craftTools,id);
 const craftHints=Object.freeze({
-  wordcraft:'Live text editing',gridcraft:'Live cell editing',pdfcraft:'Live page rotation'
+  wordcraft:'Live text editing',gridcraft:'Live cell editing',pdfcraft:'Live page rotation',
+  notebook:'Read, edit and run Python', 'terminal-arm64':'Type and read in the browser'
 });
 const reviewCraft=c=>isCraftApp(c.appId)&&craftTools[c.appId].includes(c.id);
 function attachCraftHost(host,session){
@@ -1571,6 +1593,106 @@ function attachCraftHost(host,session){
     approvedReviews.delete(signal);
     return grant.craft;
   };
+  if(isProgram(w.app))host.connectProgram=(adapter,signal)=>bindProgram(host,session,adapter,signal);
+}
+// Only the signed-in instance that mounted the app can bind its visible
+// notebook or browser guest. Keep the target, code and input generation local.
+function bindProgram(host,session,adapter,signal){
+  const {w,desktop,commands}=host, owner=session.public.sub;
+  const stale=()=>{throw new DOMException('The selected app or chat changed.','AbortError');};
+  const ids=craftTools[w.app];
+  if(!isProgram(w.app)||session!==currentSession||session.public.kind!=='registered'||!owner||
+     !commands||!signal||signal.aborted||craftEditors.has(w)||!desktop.windows.includes(w)||
+     w.ownerSub&&w.ownerSub!==owner||host.storage.signedInSubject()!==owner||
+     !Array.isArray(adapter.commands)||adapter.commands.length!==ids.length||
+     !ids.every(id=>adapter.commands.some(c=>c.id===id)))stale();
+  // These apps can also be launched in guest mode. The native adapter has
+  // already checked its workspace owner before connecting the registered mount.
+  w.ownerSub=owner;
+  const disposeSignal=new AbortController(),input=new EventTarget(),remove=[];
+  let identity,token,busy=false;
+  const valid=()=>!disposeSignal.signal.aborted&&!signal.aborted&&currentSession===session&&
+    host.storage.signedInSubject()===owner&&w.ownerSub===owner&&desktop.windows.includes(w);
+  function resource(){
+    const next=valid()?adapter.resource():null;
+    if(next!==identity){
+      token?.abort();
+      identity=next;
+      token=next?new AbortController():null;
+      notifyCraftWindows();
+    }
+    return identity;
+  }
+  function capture(){
+    const file=resource(), stamp=file&&adapter.stamp(), documentToken=stamp&&commands.documentToken();
+    if(!documentToken||typeof stamp!=='string'||!stamp||file!==identity||!token||token.signal.aborted)stale();
+    return Object.freeze({file,documentToken,stamp,signal:token.signal,dirty:false,
+      key:JSON.stringify([documentToken,stamp])});
+  }
+  function current(offer){
+    if(!offer||offer.signal.aborted||offer.key!==capture().key||offer.file!==identity)stale();
+  }
+  const bridge=Object.freeze({
+    resource,
+    stamp(){try{return capture().key;}catch{return null;}},
+    async capture(){return busy?null:capture();},
+    onInput:(fn,signal)=>input.addEventListener('change',fn,{signal}),
+    async review(offer,id,args){
+      if(busy)stale();
+      current(offer);
+      const review=await adapter.review(id,args,offer.stamp);
+      current(offer);
+      if(busy||!review)stale();
+      return {review,path:offer.file.path,dirty:false};
+    }
+  });
+  async function perform(id,args,request){
+    const grant=host.claimCraftReview(request,id,args);
+    const permission=craftOwners.get(w);
+    if(!grant||busy||!permission?.valid()||permission.editor!==bridge)stale();
+    const {offer}=grant;
+    const check=()=>{
+      if(request.aborted||craftOwners.get(w)!==permission||!permission.valid())stale();
+      grant.check();
+      current(offer);
+    };
+    check.signal=request;
+    check.refresh=async()=>{
+      check();
+      if(!await grant.verified())stale();
+      check();
+    };
+    check();
+    busy=true;
+    try{
+      const result=await adapter.execute(id,args,offer.stamp,check);
+      // A successful native write or run may advance the stamp. Only that
+      // same window and cell/session may carry the result to a readback.
+      const next=capture();
+      if(request.aborted||craftOwners.get(w)!==permission||!permission.valid()||
+         next.file!==offer.file||next.signal!==offer.signal)stale();
+      grant.finish(next.key,next);
+      return result;
+    }finally{busy=false;}
+  }
+  function dispose(){
+    if(disposeSignal.signal.aborted)return;
+    disposeSignal.abort();
+    token?.abort();
+    while(remove.length)remove.pop()();
+  }
+  try{
+    remove.push(commands.bindDocument(()=>resource()?token.signal:null));
+    for(const descriptor of adapter.commands)
+      remove.push(commands.register(descriptor,(args,{signal})=>perform(descriptor.id,args,signal)));
+    remove.push(host.connectCraft(bridge,signal));
+    adapter.onInput(()=>{
+      input.dispatchEvent(new Event('change'));
+      resource();
+    },disposeSignal.signal);
+    signal.addEventListener('abort',dispose,{once:true,signal:disposeSignal.signal});
+    return dispose;
+  }catch(error){dispose();throw error;}
 }
 let craftWindowsQueued=false;
 function notifyCraftWindows(){
@@ -1632,7 +1754,8 @@ function documentConsent(c,args,metadata){
     if(!review?.details||!Array.isArray(review.rows)||typeof dirty!=='boolean'||
        path!=null&&(typeof path!=='string'||!path.trim()||unsafeFileLabel.test(path)))return null;
     const [app,draft]={wordcraft:['WordCraft','Untitled document'],gridcraft:['GridCraft','Unsaved workbook'],
-      pdfcraft:['PdfCraft','Unsaved PDF']}[c.appId];
+      pdfcraft:['PdfCraft','Unsaved PDF'],notebook:['Python Notebook','Selected notebook'],
+      'terminal-arm64':['Terminal (ARM64)','Browser session']}[c.appId];
     const rows=[[app+' · Window '+c.windowId,path||draft]];
     if(dirty)rows.push(['Status','Unsaved changes']);
     rows.push(...review.rows);
@@ -1898,7 +2021,9 @@ function assistantCommands(scope){
         }
         const inputSignal=permission&&context.guardSignal?permission.nextRequest():null;
         const steps=permission&&host.w.app==='open-webui'?{next:1,busy:false}:null;
+        const program=permission&&isProgram(permission.w.app)?{input:false,read:false}:null;
         const commands=registry.list().filter(c=>c.id!=='new-blank'&&target(c)&&!assistantOpeningWindows.has(target(c))&&allowed(c,p)&&
+          (!isProgram(c.appId)||context.guardSignal&&permission?.w===target(c)&&permission.valid())&&
           (!permission||!reviewCraft(c)||target(c)===permission.w)&&
           (!assistantDocumentApps.has(c.appId)||documentReview(c)&&c.documentToken&&mounted(c))&&
           (!guardedOffer(c)||eligible(c,target(c),mounted(c))&&documentStamp({...c,window:target(c),view:mounted(c)}))&&
@@ -1923,6 +2048,7 @@ function assistantCommands(scope){
               c.permission=permission;
               c.inputSignal=inputSignal;
               c.steps=steps;
+              if(program)c.program=program;
             }
             if(inspectImage(c))Object.assign(c,{
               description:'Ask to share the open image width and height in pixels and whether it has unsaved edits.',
@@ -2007,6 +2133,7 @@ function assistantCommands(scope){
         return {id,...(reviewOffer?{reviewOffer}:{}),...(convertOffers?{conversionConsent:1,convertOffers}:{}),
           ...(commands.some(documentReview)?{documentConsent:1}:{}),
           ...(commands.some(reviewCraft)?{craftConsent:1}:{}),
+          ...(permission&&isProgram(permission.w.app)&&commands.some(reviewCraft)?{programConsent:1}:{}),
           ...(permission&&commands.some(reviewCraft)?{craftLive:commands.flatMap((c,i)=>reviewCraft(c)?[i]:[])}:{}),
           commands:commands.map(({appId,windowId,id,description,parameters})=>
           ({appId,windowId,id,description,parameters}))};
@@ -2019,6 +2146,13 @@ function assistantCommands(scope){
       if(guardedOffer(c)){
         const grid=c.steps&&c.appId==='gridcraft'&&c.permission&&craftEditors.get(c.window)===c.editor;
         if(c.consumed||!(grid?sameScope(c):stillOffered(c)))return expired;
+        if(isProgram(c.appId)){
+          // Do not feed untrusted output back into a second action. A turn
+          // can send one input, optionally followed by one requested read.
+          const input=['notebook-write','notebook-run','terminal-send'].includes(c.id);
+          if(!c.program||!c.permission||c.program.read||c.program.input&&(input||!c.steps))return expired;
+          c.program[input?'input':'read']=true;
+        }
         if(c.steps){
           if(c.steps.busy||request.craftStep!==c.steps.next||c.steps.next>6)return expired;
           chain=c.steps;
@@ -2061,7 +2195,7 @@ function assistantCommands(scope){
         c.consumed=true;
       }
       const json=JSON.stringify(request.args);
-      if(!json||json.length>2000||!json.startsWith('{'))return {error:'Invalid command arguments.'};
+      if(!json||json.length>(isProgram(c.appId)?32000:2000)||!json.startsWith('{'))return {error:'Invalid command arguments.'};
       const args=JSON.parse(json);
       if(calculator(c)&&(typeof args.expression!=='string'||!args.expression.trim()||
           args.expression.length>1024||Object.keys(args).some(k=>k!=='expression'&&(c.id==='plot'||k!=='unit'))||
@@ -2193,7 +2327,7 @@ function assistantCommands(scope){
           inspectedModels.delete(c.window);
         }
         const review=documentConsent(c,args,metadata);
-        if(!review)return expired;
+        if(!review||isProgram(c.appId)&&!c.permission)return expired;
         if(c.permission){
           if(!c.permission.begin(c.id,args,request.craftStep))return expired;
           activity=c.permission;
