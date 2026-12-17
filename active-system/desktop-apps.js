@@ -94,6 +94,7 @@ function publicAppContent(id,desktop,w){
       if(desktopAgentOperations)host.registerAgentView=desktopAgentOperations.register;
       try{const registry=await publicCommandRegistry(),owner=w.ownerSub||signedInSubject();if(owner)host.commands=registry.scope({windowId:String(w.id),appId:id,owner,guardDocumentResults:assistantDocumentApps.has(id),isOpen:()=>desktop.windows.includes(w)});}catch(error){console.error('App command service unavailable',error);}
       if(!placeholder.isConnected||desktop&&!desktop.windows.includes(w))return;
+      if(id==='qcodex'&&(!w.ownerSub||session!==currentSession||w.ownerSub!==signedInSubject()))return;
       let entry=module;
       if(id==='weather'||id==='weather-maps'){
         const service=await locationReady;
