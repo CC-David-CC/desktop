@@ -623,9 +623,9 @@ function chatAssistantBar(host,ctx,valid,resource,selection) {
     const approved=await confirmDesktop('Open '+name+'? This does not share a file with the chat.',
       {title:'Open an app',confirmLabel:'Open',signal,requireTrustedClick:true});
     if(!approved||(signal.aborted||!valid())||apps().get(id)!==name)return false;
-    const launched=host.desktop.launch(id,undefined,undefined,beside??(isCraftApp(id)?host.w:undefined));
+    const launched=host.desktop.launch(id,undefined,undefined,beside??(chatEditor(id)?host.w:undefined));
     const opened=!!launched;
-    if(opened&&isCraftApp(id))editorReturn(host,launched,signal);
+    if(opened&&chatEditor(id))editorReturn(host,launched,signal);
     notice.textContent=opened?'Opened '+name+'.':'Could not open '+name+'.';
     return opened;
   }
@@ -713,7 +713,7 @@ function chatAssistantBar(host,ctx,valid,resource,selection) {
   // Suggestions are menu labels and static capabilities only. Recheck eligibility on each
   // launch, including after the user confirms the exact app.
   bar.launchApps=()=>host.signal.aborted?[]:[...apps()].map(([id,name])=>
-    isCraftApp(id)?{id,name,hint:craftHints[id]}:{id,name})
+    chatEditor(id)?{id,name,hint:craftHints[id]}:{id,name})
     .sort((a,b)=>a.name.localeCompare(b.name));
   let sidebar;
   bar.clearContext=()=>{
@@ -1079,7 +1079,7 @@ function installChatSidebar({bar,element,frame,host,ctx,valid,resource,selection
 // One foreground chat can work live with one particular editor. This is
 // intentionally local to these mounts and never part of a saved layout.
 const craftSessions=new WeakMap(),craftOwners=new WeakMap();
-const craftNames={wordcraft:'WordCraft',gridcraft:'GridCraft',pdfcraft:'PdfCraft',
+const craftNames={wordcraft:'WordCraft',gridcraft:'GridCraft',pdfcraft:'PdfCraft',cadcraft:'CADCraft',
   notebook:'Python Notebook','terminal-arm64':'Terminal (ARM64)'};
 const editorReturns=new WeakMap();
 function editorReturn(host,w,signal){
@@ -1098,7 +1098,7 @@ function editorReturn(host,w,signal){
 function craftActivity(id,args,done=false){
   const where=args.cell||args.range;
   switch(id){
-    case 'history':case 'word-history':case 'grid-history':case 'pdf-history':
+    case 'history':case 'word-history':case 'grid-history':case 'pdf-history':case 'cad-history':
       return args.direction==='undo'?(done?'Undid the last change':'Undoing the last change…'):
         (done?'Redid the change':'Redoing the change…');
     case 'read-document':return done?'Read the requested text':'Reading the requested text…';
@@ -1110,6 +1110,12 @@ function craftActivity(id,args,done=false){
     case 'grid-set-cell':case 'grid-set-cells':return (done?'Entered values in ':'Entering values in ')+where;
     case 'grid-format-cells':return (done?'Formatted ':'Formatting ')+where;
     case 'grid-select-cells':return (done?'Selected ':'Selecting ')+where;
+    case 'cad-inspect':return done?'Checked the drawing':'Checking the drawing…';
+    case 'cad-line':return done?'Drew a line':'Drawing a line…';
+    case 'cad-circle':return done?'Drew a circle':'Drawing a circle…';
+    case 'cad-rectangle':return done?'Drew a rectangle':'Drawing a rectangle…';
+    case 'cad-dimension':return done?'Added a dimension':'Adding a dimension…';
+    case 'cad-fit':return done?'Fit the drawing to the window':'Fitting the drawing…';
     case 'pdf-inspect-pages':return done?'Read page details':'Reading page details…';
     case 'pdf-go-to-page':return (done?'Showing page ':'Opening page ')+args.page;
     case 'pdf-rotate-page':return (done?'Rotated page ':'Rotating page ')+args.page+' '+args.direction;
@@ -1148,7 +1154,7 @@ function installLiveEditing({host,ctx,resource,thread,current,tools,settings,hel
   box.hidden=true;
   tools.append(box);
   const available=w=>current()&&desktop.windows?.includes(w)&&w.workspace===desktop.current&&
-    !w.minimized&&!w.rolled&&w.ownerSub===chat.ownerSub&&isCraftApp(w.app);
+    !w.minimized&&!w.rolled&&w.ownerSub===chat.ownerSub&&chatEditor(w.app);
   function end(message=''){
     active++;
     if(grant){
@@ -1287,7 +1293,7 @@ function installLiveEditing({host,ctx,resource,thread,current,tools,settings,hel
       box.append(help('Open an app, then come back here to choose which window to share.'));
       const availableApps=apps?.();
       for(const [app,label] of Object.entries(craftNames)){
-        if(!availableApps?.has(app))continue;
+        if(!chatEditor(app)||!availableApps?.has(app))continue;
         const button=textButton('Open '+label,async event=>{
           if(!event.isTrusted||!current()||!button.isConnected||button.disabled)return;
           button.disabled=true;
@@ -1570,11 +1576,14 @@ const craftTools=Object.freeze({
   wordcraft:['read-document','insert-text','select-text','format-selection','move-cursor','word-history'],
   gridcraft:['grid-read-cells','grid-set-cell','grid-set-cells','grid-format-cells','grid-select-cells','grid-history'],
   pdfcraft:['pdf-inspect-pages','pdf-go-to-page','pdf-rotate-page','pdf-history'],
+  cadcraft:['cad-inspect','cad-line','cad-circle','cad-rectangle','cad-dimension','cad-fit','cad-history'],
   notebook:['notebook-read','notebook-write','notebook-run','notebook-output'],
   'terminal-arm64':['terminal-send','terminal-read']
 });
 const isProgram=id=>id==='notebook'||id==='terminal-arm64';
 const isCraftApp=id=>Object.hasOwn(craftTools,id);
+// Only qcodex has a CAD command client. The two chats can still launch CADCraft.
+const chatEditor=id=>id!=='cadcraft'&&isCraftApp(id);
 const craftHints=Object.freeze({
   wordcraft:'Live text editing',gridcraft:'Live cell editing',pdfcraft:'Live page rotation',
   notebook:'Read, edit and run Python', 'terminal-arm64':'Type and read in the browser'
@@ -1759,6 +1768,7 @@ function documentConsent(c,args,metadata){
     if(!review?.details||!Array.isArray(review.rows)||typeof dirty!=='boolean'||
        path!=null&&(typeof path!=='string'||!path.trim()||unsafeFileLabel.test(path)))return null;
     const [app,draft]={wordcraft:['WordCraft','Untitled document'],gridcraft:['GridCraft','Unsaved workbook'],
+      cadcraft:['CADCraft','Unsaved drawing'],
       pdfcraft:['PdfCraft','Unsaved PDF'],notebook:['Python Notebook','Selected notebook'],
       'terminal-arm64':['Terminal (ARM64)','Browser session']}[c.appId];
     const rows=[[app+' · Window '+c.windowId,path||draft]];
@@ -1986,7 +1996,7 @@ function qcodexDesktop(host,session,{signal,notify}){
   function catalog(){
     return [...apps()].map(([id,name])=>({id,name,editor:editable(id)}));
   }
-  const extension={docx:'wordcraft',xlsx:'gridcraft',pdf:'pdfcraft'};
+  const extension={docx:'wordcraft',xlsx:'gridcraft',pdf:'pdfcraft',dxf:'cadcraft'};
   function open(query,cancel,event){
     return exclusive(cancel,async(signal,guard)=>{
       if(grant)throw Error('Finish live editing before opening another app.');
@@ -1997,7 +2007,7 @@ function qcodexDesktop(host,session,{signal,notify}){
         app=Object.hasOwn(extension,path.split('.').pop().toLowerCase())?extension[path.split('.').pop().toLowerCase()]:null;
         if(!app||!path.includes('.')||!menu.has(app)||unsafeFileLabel.test(path)||path.includes('\\')||
            path.split('/').some(p=>!p||p==='.'||p==='..'||p.trim()!==p))
-          throw Error('Choose an exact DOCX, XLSX or PDF path under /workspace.');
+          throw Error('Choose an exact DOCX, XLSX, PDF or DXF path under /workspace.');
       }else{
         const name=query.trim().toLowerCase();
         const found=[...menu].filter(([id,label])=>id.toLowerCase()===name||label.toLowerCase()===name);
@@ -2047,12 +2057,18 @@ function qcodexDesktop(host,session,{signal,notify}){
       // return focus during this synchronous launch, never after a user move.
       if(!existing&&desktop.active===w.id)desktop.activateWindow(source);
       highlight(w);
+      // The drawing engine has a large first download. Stay inside the
+      // terminal's overall deadline and still stop on any focus change.
+      const waitForEditor=app==='cadcraft'?90000:30000;
+      notice='Opening '+label+'…';
+      notify();
       const start=performance.now();
-      while(!signal.aborted&&performance.now()-start<30000){
+      while(!signal.aborted&&performance.now()-start<waitForEditor){
         if(!connected()||desktop.active!==source.id||!visible(w))break;
         const ready=candidate(w);
         if(ready?.editor.stamp()){
           if(path&&ready.file.path!==path)stale();
+          notice=label+' is ready. Choose its window to start live editing.';
           return {app,window:String(w.id),status:existing?'Already open. May include unsaved changes.':'Ready',
             next:'webos use '+w.id};
         }
@@ -2078,6 +2094,7 @@ function qcodexDesktop(host,session,{signal,notify}){
       if(!stamp||!same())stale();
       const detail=w.app==='wordcraft'?'Text can include hidden or tracked changes.':
         w.app==='gridcraft'?'AutoSave can save edits, including Undo and Redo.':
+        w.app==='cadcraft'?'Share the object count and up to five shapes. Draw lines, circles, rectangles and dimensions, fit the view, undo or redo. Save in CADCraft to keep changes.':
         'Share page details, change pages and rotate a page. PDF text and images stay private to these controls.';
       const beside=!!desktop.placeCompanion&&!desktop.singleApp&&!desktop.mobile&&desktop.workWidth()>=1100&&
         desktop.viewport.clientHeight>=480&&!(source.tileSide&&w.tileSide&&source.tileSide!==w.tileSide);
@@ -2266,7 +2283,7 @@ function assistantCommands(scope){
     const reviewVisible=w=>w&&!w.minimized&&!w.rolled&&w.workspace===desktop.current&&reviewVisibility.get(w);
     const eligible=(c,w,view)=>current()&&session?.public?.kind==='registered'&&session.public.sub===owner&&
       (terminal?reviewCraft(c)&&!isProgram(c.appId)&&context.permission.w===w:
-        ['ai-chat','open-webui'].includes(host.w.app))&&host.w.ownerSub===owner&&desktop.active===host.w.id&&
+        c.appId!=='cadcraft'&&['ai-chat','open-webui'].includes(host.w.app))&&host.w.ownerSub===owner&&desktop.active===host.w.id&&
       context.guardSignal&&!context.guardSignal.aborted&&reviewVisible(host.w)&&reviewVisible(w)&&
       (reviewCraft(c)?w.ownerSub===owner&&craftEditors.has(w)&&!document.hidden&&
         (!craftOwners.has(w)||craftOwners.get(w)===craftSessions.get(host.w)):
@@ -2344,7 +2361,7 @@ function assistantCommands(scope){
         const steps=permission&&(terminal||host.w.app==='open-webui')?{next:1,busy:false}:null;
         const program=permission&&isProgram(permission.w.app)?{input:false,read:false}:null;
         const commands=registry.list().filter(c=>c.id!=='new-blank'&&target(c)&&!assistantOpeningWindows.has(target(c))&&allowed(c,p)&&
-          (!terminal||reviewCraft(c)&&!isProgram(c.appId)&&target(c)===permission?.w)&&
+          (terminal?reviewCraft(c)&&!isProgram(c.appId)&&target(c)===permission?.w:c.appId!=='cadcraft')&&
           (!isProgram(c.appId)||context.guardSignal&&permission?.w===target(c)&&permission.valid())&&
           (!permission||!reviewCraft(c)||target(c)===permission.w)&&
           (!assistantDocumentApps.has(c.appId)||documentReview(c)&&c.documentToken&&mounted(c))&&

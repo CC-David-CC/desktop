@@ -58,6 +58,13 @@ function editor(id,path,app='wordcraft',account=owner) {
     },onInput:(handler,signal)=>t.input.addEventListener('change',handler,{signal})};
   attachCraftHost(control,currentSession);
   t.dispose=control.connectCraft(bridge,signal);
+  if(app==='cadcraft')scope.register({id:'cad-inspect',description:'Count shapes'},async(args,{signal})=>{
+    const grant=control.claimCraftReview(signal,'cad-inspect',args);
+    check(grant&&await grant.verified());
+    grant.check();
+    grant.finish(bridge.stamp(),await bridge.capture());
+    return {entityCount:id};
+  });
   scope.register({id:'insert-text',description:'Insert text'}, async(args,{signal})=>{
     const grant=control.claimCraftReview(signal,'insert-text',args);
     check(grant&&await grant.verified());
@@ -157,6 +164,28 @@ with sync_playwright() as pw:
     assert share('3')!=previous
     js("async id=>{await rejected(()=>action(id));check(!blue.text);api.stop()}",previous)
     print('PASS native dispatch, foreground companion, one target, stale link and explicit restart')
+    js("""()=>{
+      check(!chatEditor('cadcraft')&&chatEditor('gridcraft'));
+      editor(6,'Documents/Part.dxf','cadcraft');
+      editor(7,'Documents/Second.dxf','cadcraft');
+    }""")
+    enable()
+    drawing=share('6')
+    js("""async()=>{
+      check(api.tools(link()).map(t=>t.id).join(' ')==='cad-inspect');
+      await rejected(()=>action());
+      await rejected(()=>api.run(link(),'grid-set-cell',{cell:'A1',input:'2'},signal));
+      check((await api.run(link(),'cad-inspect',{},signal)).entityCount===6);
+      api.stop()
+    }""")
+    enable()
+    assert share('7')!=drawing
+    js("""async prior=>{
+      await rejected(()=>api.run(prior,'cad-inspect',{},signal));
+      check((await api.run(link(),'cad-inspect',{},signal)).entityCount===7);
+      api.stop();
+    }""",drawing)
+    print('PASS CADCraft permissions, exact drawing window, old link, unrelated commands refused')
     for case in ('stop','input','replace','focus','message','cancel','session'):
         enable()
         share()
