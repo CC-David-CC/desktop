@@ -1722,6 +1722,8 @@ function notifyCraftWindows(){
 function recordReviewVisibility(desktop,w){
   const chat=w.app==='ai-chat'||w.app==='open-webui'||w.app==='qcodex';
   if(!chat&&!isCraftApp(w.app)&&!['image-editor','replicad'].includes(w.app))return;
+  const pair=craftOwners.get(w)||craftSessions.get(w);
+  if(pair?.writer&&!pair.valid())pair.end('The linked document or window changed. Live editing stopped.');
   const prior=reviewVisibility.get(w);
   if(w.minimized||w.rolled||w.workspace!==desktop.current||chat&&desktop.active!==w.id)reviewVisibility.delete(w);
   else if(reviewVisibility.get(w)?.workspace!==desktop.current)reviewVisibility.set(w,{workspace:desktop.current});
@@ -1904,6 +1906,15 @@ function attachBlankReturn(host,session,owner,workspace,w,node,navigationSignal)
 // A private result for a rejected native preview. Never accept an editor's
 // command result or an error string as proof that no edit took place.
 const qcodexRejected=Symbol('qcodex review rejected');
+// A single synchronous launch may create a WordCraft companion on the
+// terminal's own WebOS workspace. No other app or desktop can use the ticket.
+const wordCompanions=new WeakMap();
+function claimWordCompanion(ticket,desktop,source){
+  const proof=wordCompanions.get(ticket);
+  if(!proof)return false;
+  wordCompanions.delete(ticket);
+  return proof.desktop===desktop&&proof.source===source&&proof.valid();
+}
 
 // Signed-in qcodex can launch apps and link one editor automatically. The
 // guest gets window numbers and a short-lived link, never native offers.
@@ -1916,6 +1927,13 @@ function qcodexDesktop(host,session,{signal,notify}){
   const visible=w=>w&&!w.minimized&&!w.rolled&&desktop.current===w.workspace&&
     desktop.windows.includes(w)&&reviewVisibility.get(w);
   const foreground=()=>connected()&&desktop.active===source.id&&!document.hidden&&visible(source);
+  // WebOS workspaces hide the windows. They do not transfer a writer to
+  // whichever app has the keyboard, or to the workspace now on screen.
+  const here=(w,workspace)=>w&&w.workspace===workspace&&!w.minimized&&!w.rolled&&
+    w.ownerSub===owner&&desktop.windows.includes(w);
+  const home=workspace=>connected()&&!document.hidden&&here(source,workspace);
+  const together=(w,workspace)=>home(workspace)&&here(w,workspace)&&w.app==='wordcraft'&&
+    typeof craftEditors.get(w)?.openWriter==='function';
   const stale=()=>{throw Error('Return to qcodex and check the current window in Apps.');};
   const requireActive=()=>foreground()||stale();
   const editable=id=>isCraftApp(id)&&!isProgram(id);
@@ -1930,7 +1948,8 @@ function qcodexDesktop(host,session,{signal,notify}){
   }
 
   function candidate(w){
-    if(!connected()||!visible(w)||w.ownerSub!==owner||!editable(w.app))return;
+    if(!connected()||!w||w.workspace!==source.workspace||w.ownerSub!==owner||!editable(w.app)||
+       !(visible(w)||together(w,source.workspace)))return;
     const editor=craftEditors.get(w),file=editor?.resource();
     if(!file||file.path!=null&&(typeof file.path!=='string'||!file.path.trim()||unsafeFileLabel.test(file.path)))return;
     return {w,editor,file};
@@ -1939,7 +1958,7 @@ function qcodexDesktop(host,session,{signal,notify}){
   // command. Bind each number to the document seen by that caller.
   let listed=new WeakMap(),picker=new WeakMap();
   function remember({w,editor,file},index){
-    index.set(w,{editor,file,binding:w.launchContext,stamp:editor.stamp(),view:visible(w)});
+    index.set(w,{editor,file,binding:w.launchContext,stamp:editor.stamp(),view:visible(w),workspace:source.workspace});
   }
   function choices(human=false){
     const index=new WeakMap();
@@ -1961,7 +1980,7 @@ function qcodexDesktop(host,session,{signal,notify}){
   function state(){
     const g=grant?.valid()?grant:null;
     return {paused,notice,busy:!!operation,linked:g?{app:g.w.app,window:String(g.w.id),
-      name:craftNames[g.w.app],path:g.file.path||'Untitled',link:g.link}:null};
+      name:craftNames[g.w.app],path:g.file.path||'Untitled',link:g.link,...(g.writer?{separateCursor:true}:{})}:null};
   }
   function end(message,block=true){
     const g=grant;
@@ -1980,9 +1999,9 @@ function qcodexDesktop(host,session,{signal,notify}){
     notify();
   }
   function check(){
-    if(!foreground())highlight(null);
-    if(grant&&!grant.valid())end('You’re in control. Live editing stopped.');
-    else if(operation&&!foreground())operation.abort();
+    if(!foreground()&&!grant?.writer)highlight(null);
+    if(grant&&!grant.valid())end(grant.writer?'The linked document or window changed. Live editing stopped.':'You’re in control. Live editing stopped.');
+    else if(operation&&!operation.inScope())operation.abort();
     else notify();
   }
   window.addEventListener('webos:craft-windows',check,{signal:lifetime});
@@ -1990,13 +2009,14 @@ function qcodexDesktop(host,session,{signal,notify}){
   lifetime.addEventListener('abort',()=>end('Desktop disconnected.'),{once:true});
 
   // Never queue an action behind another command, tab or file.
-  async function exclusive(cancel,fn){
-    const active=requireActive();
+  async function exclusive(cancel,fn,scope){
+    const active=scope?null:requireActive();
     if(paused)throw Error('Desktop actions are paused. Ask the user to allow requests in Apps.');
     if(operation)throw Error('Another desktop action is in progress. Wait for its result.');
     const controller=new AbortController();
     const signal=AbortSignal.any([cancel,lifetime,controller.signal,AbortSignal.timeout(120000)]);
-    const guard=()=>!signal.aborted&&foreground()===active||stale();
+    controller.inScope=scope||(()=>foreground()===active);
+    const guard=()=>!signal.aborted&&controller.inScope()||stale();
     operation=controller;
     notify();
     try{guard();return await fn(signal,guard);}
@@ -2024,6 +2044,9 @@ function qcodexDesktop(host,session,{signal,notify}){
   }
   const extension={docx:'wordcraft',xlsx:'gridcraft',pdf:'pdfcraft',dxf:'cadcraft'};
   function open(query,cancel){
+    const workspace=source.workspace;
+    const word=query.trim().toLowerCase()==='wordcraft'||query.startsWith('/workspace/')&&/\.docx$/i.test(query);
+    const inPlace=()=>home(workspace);
     return exclusive(cancel,async(signal,guard)=>{
       if(grant)throw Error('Finish live editing before opening another app.');
       let app,path,file,existing;
@@ -2067,8 +2090,13 @@ function qcodexDesktop(host,session,{signal,notify}){
       guard();
       if(apps().get(app)!==label)stale();
       highlight(null);
-      const w=existing||(path?desktop.openAccountFile(app,file,{matchAppOnly:true,beside:source}):
-        desktop.launch(app,undefined,undefined,source));
+      const ticket=word&&app==='wordcraft'?Object.freeze({}):undefined;
+      if(ticket)wordCompanions.set(ticket,{desktop,source,valid:()=>!signal.aborted&&inPlace()});
+      let w;
+      try{
+        w=existing||(path?desktop.openAccountFile(app,file,{matchAppOnly:true,beside:source,source:ticket}):
+          desktop.launch(app,undefined,undefined,source,ticket));
+      }finally{if(ticket)wordCompanions.delete(ticket);}
       if(!w||w.app!==app||!desktop.windows.includes(w))stale();
       if(!editable(app))return {app,window:String(w.id),status:'Launched',editor:false};
       editorReturn(host,w,lifetime);
@@ -2076,14 +2104,13 @@ function qcodexDesktop(host,session,{signal,notify}){
       // return focus during this synchronous launch, never after a user move.
       if(!existing&&desktop.active===w.id)desktop.activateWindow(source);
       highlight(w);
-      // The drawing engine has a large first download. Stay inside the
-      // terminal's overall deadline and still stop on any focus change.
+      // A pending WordCraft launch waits only for its own workspace and window.
       const waitForEditor=app==='cadcraft'?90000:30000;
       notice='Opening '+label+'…';
       notify();
       const start=performance.now();
       while(!signal.aborted&&performance.now()-start<waitForEditor){
-        if(!connected()||desktop.active!==source.id||!visible(w))break;
+        if(word?(!inPlace()||!here(w,workspace)):(!connected()||desktop.active!==source.id||!visible(w)))break;
         const ready=candidate(w);
         if(ready?.editor.stamp()){
           guard();
@@ -2096,37 +2123,43 @@ function qcodexDesktop(host,session,{signal,notify}){
         await new Promise(resolve=>setTimeout(resolve,120));
       }
       return {app,window:String(w.id),status:'Launched. Readiness unconfirmed. Check webos windows.'};
-    });
+    },word?inPlace:null);
   }
 
   const policy=context=>context.permission===grant&&grant?.valid()?grant.policy:null;
   const dispatch=assistantCommands.call(host,policy);
   const link=w=>w.id+'-'+crypto.randomUUID().slice(0,8);
   function share(number,cancel,human=false){
+    const workspace=source.workspace;
+    const chosen=desktop.windows.find(w=>String(w.id)===number);
+    const shared=together(chosen,workspace);
     return exclusive(cancel,async(signal,guard)=>{
       if(grant)throw Error('An editor is already connected. Check webos windows.');
       const target=candidate(desktop.windows.find(w=>String(w.id)===number));
       if(!target||craftOwners.has(target.w))throw Error('Choose a ready, unshared editor from webos windows.');
       const {w,editor,file}=target;
       const seen=(human?picker:listed).get(w);
-      if(!seen||seen.editor!==editor||seen.file!==file||!seen.stamp)
+      if(!seen||seen.editor!==editor||seen.file!==file||seen.workspace!==workspace||!seen.stamp)
         throw Error('The window was not listed or has changed. Check webos windows and the requested document.');
-      const {stamp,binding,view}=seen,active=foreground();
-      const same=()=>foreground()===active&&visible(w)===view&&candidate(w)?.editor===editor&&
-        editor.resource()===file&&w.launchContext===binding&&editor.stamp()===stamp&&!craftOwners.has(w);
-      if(!same())stale();
+      const {binding,view}=seen,active=foreground();
+      const stamp=shared?editor.stamp():seen.stamp;
+      const same=()=>(shared?together(w,workspace):foreground()===active&&visible(w)===view)&&
+        candidate(w)?.editor===editor&&editor.resource()===file&&w.launchContext===binding&&
+        editor.stamp()===stamp&&!craftOwners.has(w);
+      if(!stamp||!same())stale();
       const offer=await editor.capture();
       guard();
       if(!same()||offer?.key!==stamp)stale();
-      const beside=!!desktop.placeCompanion&&!desktop.singleApp&&!desktop.mobile&&desktop.workWidth()>=1100&&
+      const beside=!!active&&!!foreground()&&!!desktop.placeCompanion&&!desktop.singleApp&&!desktop.mobile&&desktop.workWidth()>=1100&&
         desktop.viewport.clientHeight>=480&&!(source.tileSide&&w.tileSide&&source.tileSide!==w.tileSide);
       forget();
       const controller=new AbortController(),key=crypto.randomUUID();
       const g={w,editor,file,controller,signal:controller.signal,link:link(w),stamp,binding,
         policy:{applications:true,key,fileScopeKey:key},
         valid:()=>grant===g&&craftOwners.get(w)===g&&craftSessions.get(source)===g&&
-          !controller.signal.aborted&&foreground()===active&&visible(w)===view&&
+          !controller.signal.aborted&&(shared?together(w,workspace):foreground()===active&&visible(w)===view)&&
           candidate(w)?.editor===editor&&editor.resource()===file,
+        writer:shared,
         matches:(context,p)=>g.valid()&&context.permission===g&&p===g.policy,
         nextRequest:()=>controller.signal,
         begin(id,args){
@@ -2150,26 +2183,113 @@ function qcodexDesktop(host,session,{signal,notify}){
       grant=g;
       craftSessions.set(source,g);
       craftOwners.set(w,g);
-      editor.onInput(()=>g.end('You’re in control. Live editing stopped.'),g.signal);
-      if(beside&&desktop.placeCompanion(source,w))desktop.render();
+      if(shared){
+        try {
+          await editor.openWriter(offer,g,AbortSignal.any([signal,g.signal]));
+          guard();
+          if(!g.valid())stale();
+        } catch(error) {
+          if(grant===g)end('WordCraft is busy. Check the document and try connecting again.',false);
+          throw error;
+        }
+      }else editor.onInput(()=>g.end('You’re in control. Live editing stopped.'),g.signal);
+      if(beside&&foreground()&&desktop.placeCompanion(source,w))desktop.render();
       highlight(w);
       if(!g.valid()){g.end('The window changed. Live editing stopped.');stale();}
-      notice='Live editing is on. You can take over at any time.';
+      notice=shared?'You can type too. The flag marks qcodex’s cursor.':'Live editing is on. You can take over at any time.';
       notifyCraftWindows();
       return state().linked;
-    });
+    },shared?()=>together(chosen,workspace):null);
   }
 
   function release(linkId){
-    requireActive();
+    if(!grant?.writer)requireActive();
     if(operation||paused||!grant?.valid()||linkId!==grant.link)stale();
     end('Editor disconnected. Desktop actions are still on.',false);
   }
 
+  // Only the signed-in terminal that owns this exact editor can drive its
+  // second cursor. Keep the same registry, per-action one-use claim, native
+  // authorization, file-version verification and result size limit. A chat
+  // review, a different window or a command supplied by the guest cannot
+  // acquire this writer by naming it in arguments.
+  function runWriter(g,linkId,id,args,cancel){
+    return exclusive(cancel,async(signal,guard)=>{
+      const registry=window.codiDesktopCommands,windowId=String(g.w.id);
+      const current=()=>{
+        guard();
+        if(!g.valid()||g.link!==linkId||registry!==window.codiDesktopCommands)stale();
+      };
+      async function invoke(command,params){
+        current();
+        const descriptor=()=>registry.list().find(c=>c.windowId===windowId&&c.appId==='wordcraft'&&
+          c.id===command&&reviewCraft(c));
+        const token=descriptor()?.documentToken;
+        if(!token||!craftTools.wordcraft.includes(command))stale();
+        const request=AbortSignal.any([signal,g.signal,AbortSignal.timeout(30000)]);
+        const check=()=>{
+          current();
+          if(request.aborted||descriptor()?.documentToken!==token)stale();
+        };
+        let completed=false;
+        const craft={writer:g,check,finish(){check();completed=true;}};
+        const encoded=JSON.stringify(params);
+        check();
+        approvedReviews.set(request,{w:g.w,command,args:encoded,craft});
+        try{
+          const result=await registry.execute({command,args:JSON.parse(encoded),windowId,
+            expectedDocumentToken:token,signal:request});
+          check();
+          if(!completed||!result||result.error)stale();
+          const reply=JSON.stringify(result);
+          if(reply.length>65536)stale();
+          return JSON.parse(reply);
+        }finally{approvedReviews.delete(request);}
+      }
+      current();
+      if(!g.begin(id,args))stale();
+      let result;
+      try{
+        result=await invoke(id,args);
+        if(result.status==='document-changed'){
+          // No edit was dispatched against this revision. Request the current
+          // draft through a distinct, authorized read before returning control.
+          const page=await invoke('read-document',{scope:'body'});
+          if(typeof page.text==='string')result.current=page;
+        }
+        current();
+      }catch{
+        g.interrupted();
+        throw Error('Check the document. The last action could not be confirmed. Do not repeat it automatically.');
+      }finally{g.busy=false;}
+      if(result.applied===false){
+        if(result.status==='refused'){
+          notice='No edit was made. Check the selection and command arguments.';
+          if(id==='insert-text'&&args.mode==='at-cursor')
+            throw Error(notice+' To append use webos move-cursor '+g.link+' end first. Keep the selected text.');
+          throw Error(notice+' Use webos tools '+g.link+' to see supported actions.');
+        }
+        g.link=link(g.w);
+        const changed=result.status==='document-changed';
+        notice=changed?'Your changes are in the document. qcodex can continue from the new version.':
+          'WordCraft is busy. No edit was made.';
+        return {...result,link:g.link,next:result.current?
+          'Review current text. Continue the goal with the new link. Your cursor is at the end. Select any replacement again.':
+          'Read the current draft with webos read '+g.link+' before deciding what to do next.'};
+      }
+      g.done(id,args);
+      if(result.refreshed){
+        g.link=link(g.w);
+        return {...result,link:g.link,next:'Use this new link. The cursor moved to the end after another edit.'};
+      }
+      return result;
+    },()=>g.valid()&&linkId===g.link);
+  }
   async function run(linkId,id,args,cancel){
     const g=grant;
     if(!g?.valid()||linkId!==g.link)throw Error('This link is no longer active. Check webos windows.');
     if(!craftTools[g.w.app].includes(id))throw Error('Unsupported action for this editor.');
+    if(g.writer)return runWriter(g,linkId,id,args,cancel);
     return exclusive(cancel,async(signal,guard)=>{
       const current=()=>{guard();if(!g.valid()||linkId!==g.link)stale();};
       const unchanged=()=>g.valid()&&g.stamp&&g.editor.stamp()===g.stamp&&g.w.launchContext===g.binding;
@@ -2230,7 +2350,7 @@ function qcodexDesktop(host,session,{signal,notify}){
   function view(event){
     if(!event.isTrusted||!grant?.valid())return;
     const w=grant.w;
-    end('You’re in control. Live editing stopped.');
+    if(!grant.writer)end('You’re in control. Live editing stopped.');
     editorReturn(host,w,lifetime);
     desktop.activateWindow(w);
   }

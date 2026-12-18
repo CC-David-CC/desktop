@@ -38,7 +38,7 @@ const run=fn=>{task=fn().then(value=>({value}),e=>({error:e.message}))};
 const link=()=>api.state().linked?.link;
 const action=(l=link(),s=signal)=>api.run(l,'insert-text',{mode:'at-cursor',text:'X'},s);
 const rejected=async f=>{let failed=false;try{await f()}catch{failed=true}check(failed,'expected rejection')};
-function editor(id,path,app='wordcraft',account=owner) {
+function editor(id,path,app='wordcraft',account=owner,writer=false) {
   const w={id,ownerSub:account,workspace:0,app};
   const node=make('section','window');
   node.style.cssText='left:400px;top:20px;height:200px;width:320px';
@@ -64,6 +64,19 @@ function editor(id,path,app='wordcraft',account=owner) {
       }
       return {path:t.file.path,dirty:false,review:{details:'Insert one word',rows:[],mutation:true}};
     },onInput:(handler,signal)=>t.input.addEventListener('change',handler,{signal})};
+  if(writer){
+    bridge.openWriter=async(offer,session,request)=>{
+      check(!request.aborted&&session.valid()&&offer.key===bridge.stamp());
+      t.writer=session;
+    };
+    scope.register({id:'read-document',description:'Read a page'},async(args,{signal})=>{
+      const grant=control.claimCraftReview(signal,'read-document',args);
+      check(grant?.writer===t.writer&&args.scope==='body');
+      grant.check();
+      grant.finish();
+      return {text:t.text};
+    });
+  }
   attachCraftHost(control,currentSession);
   t.dispose=control.connectCraft(bridge,signal);
   if(app==='cadcraft')scope.register({id:'cad-inspect',description:'Count shapes'},async(args,{signal})=>{
@@ -75,6 +88,18 @@ function editor(id,path,app='wordcraft',account=owner) {
   });
   scope.register({id:'insert-text',description:'Insert text'}, async(args,{signal})=>{
     const grant=control.claimCraftReview(signal,'insert-text',args);
+    if(writer){
+      check(grant?.writer===t.writer);
+      if(t.waiting){t.waiting.entered=true;await t.waiting.promise}
+      grant.check();
+      if(t.changed){
+        t.changed=false;grant.finish();
+        return {status:'document-changed',applied:false};
+      }
+      t.text+=args.text;t.version++;
+      grant.finish();
+      return {status:'inserted'};
+    }
     check(grant&&await grant.verified());
     grant.check();
     if(t.uncertain)throw Error('editor did not confirm');
@@ -236,6 +261,64 @@ with sync_playwright() as pw:
           red.reject=red.uncertain=false;
         }""",case)
     print('PASS unchanged review rejection can recover, changed selection and uncertain execution pause')
+    enable()
+    js("""()=>{
+      window.draft=editor(40,'Documents/Shared.docx','wordcraft',owner,true);
+      window.other=editor(41,'Documents/Other.docx','wordcraft',owner,true);
+      other.w.workspace=1;
+      window.switchTo=(workspace,id)=>{
+        desktop.current=workspace;desktop.active=id;
+        for(const w of desktop.windows)recordReviewVisibility(desktop,w);
+        window.dispatchEvent(new Event('webos:craft-windows'));
+      };
+      switchTo(0,1);
+      check(!api.choices().some(w=>w.window==='41'));
+    }""")
+    share("40")
+    js("draft.waiting=arm();run(()=>action())")
+    page.wait_for_function("()=>draft.waiting.entered")
+    js("""async()=>{
+      const old=link();
+      switchTo(0,40);
+      draft.input.dispatchEvent(new Event('change'));
+      switchTo(1,41);
+      check(api.choices().every(w=>w.window==='40'));
+      draft.waiting.release();draft.waiting=null;
+      check((await task).value.status==='inserted'&&link()===old&&draft.text==='X'&&!other.text);
+      await action();
+      check(draft.text==='XX'&&desktop.current===1&&desktop.active===41);
+      draft.text='human';draft.changed=true;
+      const stale=await action();
+      check(stale.applied===false&&stale.current.text==='human'&&link()!==old);
+      await rejected(()=>action(old));
+      await action();
+      check(draft.text==='humanX'&&!other.text&&!api.state().paused);
+      api.release(link());
+      await rejected(()=>api.share('41',signal));
+      switchTo(0,1);
+      api.stop();
+    }""")
+    for case in ('stop','replace','move','minimize','cancel','thread'):
+        enable()
+        share("40")
+        js("draft.waiting=arm();window.client=new AbortController();run(()=>action(link(),client.signal))")
+        page.wait_for_function("()=>draft.waiting.entered")
+        js("""async which=>{
+          switchTo(1,41);
+          if(which==='stop')api.stop();
+          if(which==='replace')draft.file={path:draft.file.path};
+          if(which==='move')draft.w.workspace=1;
+          if(which==='minimize')terminal.minimized=true;
+          if(which==='cancel')client.abort();
+          if(which==='thread')api.model('changed');
+          switchTo(1,41);
+          draft.w.workspace=0;terminal.minimized=false;
+          switchTo(0,1);
+          draft.waiting.release();draft.waiting=null;
+          check((await task).error&&!link()&&draft.text==='humanX'&&!other.text);
+          api.model('first');
+        }""",case)
+    print('PASS isolated WordCraft cursor, workspace switches during and between writes, fresh read, revocation and ABA')
     for case in ('stop','input','replace','focus','message','cancel','session'):
         enable()
         share()
