@@ -1929,16 +1929,16 @@ function qcodexDesktop(host,session,{signal,notify}){
   const foreground=()=>connected()&&desktop.active===source.id&&!document.hidden&&visible(source);
   // WebOS workspaces hide the windows. They do not transfer a writer to
   // whichever app has the keyboard, or to the workspace now on screen.
-  const here=(w,workspace)=>w&&w.workspace===workspace&&!w.minimized&&!w.rolled&&
+  const here=(w,workspace)=>w&&w.workspace===workspace&&
     w.ownerSub===owner&&desktop.windows.includes(w);
-  const home=workspace=>connected()&&!document.hidden&&here(source,workspace);
+  const home=workspace=>connected()&&here(source,workspace);
   const together=(w,workspace)=>home(workspace)&&here(w,workspace)&&w.app==='wordcraft'&&
     typeof craftEditors.get(w)?.openWriter==='function';
   const stale=()=>{throw Error('Return to qcodex and check the current window in Apps.');};
   const requireActive=()=>foreground()||stale();
   const editable=id=>isCraftApp(id)&&!isProgram(id);
   const apps=()=>desktopLauncherApps(source.app,connected);
-  let grant,operation,paused=false,notice='',thread,companion;
+  let grant,operation,notice='',thread,companion;
   if(!connected())stale();
 
   function highlight(w){
@@ -1949,7 +1949,7 @@ function qcodexDesktop(host,session,{signal,notify}){
 
   function candidate(w){
     if(!connected()||!w||w.workspace!==source.workspace||w.ownerSub!==owner||!editable(w.app)||
-       !(visible(w)||together(w,source.workspace)))return;
+       !here(w,source.workspace))return;
     const editor=craftEditors.get(w),file=editor?.resource();
     if(!file||file.path!=null&&(typeof file.path!=='string'||!file.path.trim()||unsafeFileLabel.test(file.path)))return;
     return {w,editor,file};
@@ -1958,7 +1958,7 @@ function qcodexDesktop(host,session,{signal,notify}){
   // command. Bind each number to the document seen by that caller.
   let listed=new WeakMap(),picker=new WeakMap();
   function remember({w,editor,file},index){
-    index.set(w,{editor,file,binding:w.launchContext,stamp:editor.stamp(),view:visible(w),workspace:source.workspace});
+    index.set(w,{editor,file,binding:w.launchContext,stamp:editor.stamp(),workspace:source.workspace});
   }
   function choices(human=false){
     const index=new WeakMap();
@@ -1966,9 +1966,9 @@ function qcodexDesktop(host,session,{signal,notify}){
     else listed=index;
     return desktop.windows.flatMap(w=>{
       const target=candidate(w);
-      if(!target)return [];
+      if(!target||(!visible(w)&&!together(w,source.workspace)&&w!==grant?.w))return [];
       const busy=craftOwners.has(w)&&craftOwners.get(w)!==grant;
-      if(!busy&&!paused)remember(target,index);
+      if(!busy)remember(target,index);
       return [{window:String(w.id),app:w.app,name:craftNames[w.app],path:target.file.path||'Untitled',
         busy,linked:grant?.w===w&&grant.valid()}];
     });
@@ -1979,14 +1979,13 @@ function qcodexDesktop(host,session,{signal,notify}){
   }
   function state(){
     const g=grant?.valid()?grant:null;
-    return {paused,notice,busy:!!operation,linked:g?{app:g.w.app,window:String(g.w.id),
+    return {paused:false,notice,busy:!!operation,linked:g?{app:g.w.app,window:String(g.w.id),
       name:craftNames[g.w.app],path:g.file.path||'Untitled',link:g.link,...(g.writer?{separateCursor:true}:{})}:null};
   }
-  function end(message,block=true){
+  function end(message){
     const g=grant;
     highlight(null);
     forget();
-    paused=block;
     notice=message;
     grant=null;
     if(g){
@@ -1999,8 +1998,7 @@ function qcodexDesktop(host,session,{signal,notify}){
     notify();
   }
   function check(){
-    if(!foreground()&&!grant?.writer)highlight(null);
-    if(grant&&!grant.valid())end(grant.writer?'The linked document or window changed. Live editing stopped.':'You’re in control. Live editing stopped.');
+    if(grant&&!grant.valid())end('The linked document or window changed.');
     else if(operation&&!operation.inScope())operation.abort();
     else notify();
   }
@@ -2011,7 +2009,6 @@ function qcodexDesktop(host,session,{signal,notify}){
   // Never queue an action behind another command, tab or file.
   async function exclusive(cancel,fn,scope){
     const active=scope?null:requireActive();
-    if(paused)throw Error('Desktop actions are paused. Ask the user to allow requests in Apps.');
     if(operation)throw Error('Another desktop action is in progress. Wait for its result.');
     const controller=new AbortController();
     const signal=AbortSignal.any([cancel,lifetime,controller.signal,AbortSignal.timeout(120000)]);
@@ -2023,13 +2020,7 @@ function qcodexDesktop(host,session,{signal,notify}){
     finally{controller.abort();operation=null;notify();}
   }
   function stop(){
-    end('Desktop actions stopped. Bash and Files are still connected.');
-  }
-  function resume(event){
-    if(!event.isTrusted||!foreground()||operation||grant)return;
-    paused=false;
-    notice='';
-    notify();
+    end('Editor disconnected. Bash and Files are still connected.');
   }
   function model(id){
     // A new or resumed CLI conversation cannot inherit a live editor.
@@ -2110,7 +2101,7 @@ function qcodexDesktop(host,session,{signal,notify}){
       notify();
       const start=performance.now();
       while(!signal.aborted&&performance.now()-start<waitForEditor){
-        if(word?(!inPlace()||!here(w,workspace)):(!connected()||desktop.active!==source.id||!visible(w)))break;
+        if(!inPlace()||!here(w,workspace))break;
         const ready=candidate(w);
         if(ready?.editor.stamp()){
           guard();
@@ -2123,7 +2114,7 @@ function qcodexDesktop(host,session,{signal,notify}){
         await new Promise(resolve=>setTimeout(resolve,120));
       }
       return {app,window:String(w.id),status:'Launched. Readiness unconfirmed. Check webos windows.'};
-    },word?inPlace:null);
+    },editable(extension[query.split('.').pop().toLowerCase()]||query.trim().toLowerCase())?inPlace:null);
   }
 
   const policy=context=>context.permission===grant&&grant?.valid()?grant.policy:null;
@@ -2141,9 +2132,10 @@ function qcodexDesktop(host,session,{signal,notify}){
       const seen=(human?picker:listed).get(w);
       if(!seen||seen.editor!==editor||seen.file!==file||seen.workspace!==workspace||!seen.stamp)
         throw Error('The window was not listed or has changed. Check webos windows and the requested document.');
-      const {binding,view}=seen,active=foreground();
+      const {binding}=seen,active=foreground();
       const stamp=shared?editor.stamp():seen.stamp;
-      const same=()=>(shared?together(w,workspace):foreground()===active&&visible(w)===view)&&
+      const paired=()=>home(workspace)&&here(w,workspace);
+      const same=()=>paired()&&
         candidate(w)?.editor===editor&&editor.resource()===file&&w.launchContext===binding&&
         editor.stamp()===stamp&&!craftOwners.has(w);
       if(!stamp||!same())stale();
@@ -2157,7 +2149,7 @@ function qcodexDesktop(host,session,{signal,notify}){
       const g={w,editor,file,controller,signal:controller.signal,link:link(w),stamp,binding,
         policy:{applications:true,key,fileScopeKey:key},
         valid:()=>grant===g&&craftOwners.get(w)===g&&craftSessions.get(source)===g&&
-          !controller.signal.aborted&&(shared?together(w,workspace):foreground()===active&&visible(w)===view)&&
+          !controller.signal.aborted&&paired()&&
           candidate(w)?.editor===editor&&editor.resource()===file,
         writer:shared,
         matches:(context,p)=>g.valid()&&context.permission===g&&p===g.policy,
@@ -2177,7 +2169,17 @@ function qcodexDesktop(host,session,{signal,notify}){
           notice=craftActivity(id,args,true);
           notify();
         },
-        interrupted(){g.end('Check the document. The last action could not be confirmed.');},
+        interrupted(){
+          g.busy=false;
+          if(operation?.signal.aborted&&g.valid()&&g.binding===w.launchContext){
+            g.list=null;
+            g.autosave=null;
+            g.link=link(w);
+            g.stamp=editor.stamp();
+            notice='Command interrupted. Check the document before continuing.';
+            notify();
+          }else g.end('Check the document. The last action could not be confirmed.');
+        },
         end(message){if(grant===g)end(message);}
       };
       grant=g;
@@ -2189,23 +2191,32 @@ function qcodexDesktop(host,session,{signal,notify}){
           guard();
           if(!g.valid())stale();
         } catch(error) {
-          if(grant===g)end('WordCraft is busy. Check the document and try connecting again.',false);
+          if(grant===g)end('WordCraft is busy. Check the document and try connecting again.');
           throw error;
         }
-      }else editor.onInput(()=>g.end('You’re in control. Live editing stopped.'),g.signal);
+      }else editor.onInput(()=>{
+        // Invalidate arguments for the old selection without transferring
+        // the editor to another window or replaying a pending write.
+        if(!g.valid())return;
+        g.list=null;
+        g.autosave=null;
+        g.link=link(w);
+        g.stamp=editor.stamp();
+        operation?.abort();
+        notify();
+      },g.signal);
       if(beside&&foreground()&&desktop.placeCompanion(source,w))desktop.render();
       highlight(w);
       if(!g.valid()){g.end('The window changed. Live editing stopped.');stale();}
-      notice=shared?'You can type too. The flag marks qcodex’s cursor.':'Live editing is on. You can take over at any time.';
+      notice=shared?'You can type too. The flag marks qcodex’s cursor.':'Editor connected. Use × to disconnect.';
       notifyCraftWindows();
       return state().linked;
-    },shared?()=>together(chosen,workspace):null);
+    },()=>home(workspace)&&here(chosen,workspace));
   }
 
   function release(linkId){
-    if(!grant?.writer)requireActive();
-    if(operation||paused||!grant?.valid()||linkId!==grant.link)stale();
-    end('Editor disconnected. Desktop actions are still on.',false);
+    if(operation||!grant?.valid()||linkId!==grant.link)stale();
+    end('Editor disconnected. Desktop actions are still on.');
   }
 
   // Only the signed-in terminal that owns this exact editor can drive its
@@ -2259,6 +2270,7 @@ function qcodexDesktop(host,session,{signal,notify}){
         }
         current();
       }catch{
+        if(cancel.aborted)operation?.abort();
         g.interrupted();
         throw Error('Check the document. The last action could not be confirmed. Do not repeat it automatically.');
       }finally{g.busy=false;}
@@ -2327,7 +2339,8 @@ function qcodexDesktop(host,session,{signal,notify}){
         if(result!==qcodexRejected)return result;
         if(!unchanged())stale();
       }catch{
-        g.end('Check the document before continuing. Live editing stopped.');
+        if(cancel.aborted)operation?.abort();
+        g.interrupted();
         throw Error('Could not confirm this action. Check the document and do not repeat the edit automatically.');
       }
       // The editor rejected the preview before dispatch. Keep the original
@@ -2339,7 +2352,7 @@ function qcodexDesktop(host,session,{signal,notify}){
       }
       notice='No edit was made. Check the selection and command arguments.';
       throw Error(notice+' Use webos tools '+g.link+' to see supported actions.');
-    });
+    },()=>g.valid()&&g.link===linkId);
   }
   function tools(linkId){
     if(!grant?.valid()||grant.link!==linkId)stale();
@@ -2350,7 +2363,6 @@ function qcodexDesktop(host,session,{signal,notify}){
   function view(event){
     if(!event.isTrusted||!grant?.valid())return;
     const w=grant.w;
-    if(!grant.writer)end('You’re in control. Live editing stopped.');
     editorReturn(host,w,lifetime);
     desktop.activateWindow(w);
   }
@@ -2361,8 +2373,7 @@ function qcodexDesktop(host,session,{signal,notify}){
     const id=craftTools[grant.w.app].find(c=>c.endsWith('-history'));
     return run(grant.link,id,{direction},lifetime);
   }
-  return Object.freeze({catalog,choices,state,open,share,release,run,tools,history,model,stop,resume,view,
-    interrupt(){if(operation||grant)stop();}});
+  return Object.freeze({catalog,choices,state,open,share,release,run,tools,history,model,stop,view});
 }
 
 // Called on the mounted chat host. The socket gets opaque list IDs, never document tokens.
@@ -2432,12 +2443,12 @@ function assistantCommands(scope){
     const stop=new AbortController();
     const signal=AbortSignal.any([host.signal,stop.signal,...(context.signal?[context.signal]:[])]);
     const current=()=>!signal.aborted && live() && window.codiDesktopCommands===registry;
-    const reviewVisible=w=>w&&!w.minimized&&!w.rolled&&w.workspace===desktop.current&&reviewVisibility.get(w);
+    const reviewVisible=w=>terminal?(context.permission.valid()&&w):w&&!w.minimized&&!w.rolled&&w.workspace===desktop.current&&reviewVisibility.get(w);
     const eligible=(c,w,view)=>current()&&session?.public?.kind==='registered'&&session.public.sub===owner&&
       (terminal?reviewCraft(c)&&!isProgram(c.appId)&&context.permission.w===w:
-        c.appId!=='cadcraft'&&['ai-chat','open-webui'].includes(host.w.app))&&host.w.ownerSub===owner&&desktop.active===host.w.id&&
+        c.appId!=='cadcraft'&&['ai-chat','open-webui'].includes(host.w.app))&&host.w.ownerSub===owner&&(terminal||desktop.active===host.w.id)&&
       context.guardSignal&&!context.guardSignal.aborted&&reviewVisible(host.w)&&reviewVisible(w)&&
-      (reviewCraft(c)?w.ownerSub===owner&&craftEditors.has(w)&&!document.hidden&&
+      (reviewCraft(c)?w.ownerSub===owner&&craftEditors.has(w)&&(terminal||!document.hidden)&&
         (!craftOwners.has(w)||craftOwners.get(w)===craftSessions.get(host.w)):
        reviewModel(c)?w.ownerSub===owner&&w.replicad?.reviewState?.()?.token===c.documentToken:
         w.launchContext?.owner===owner&&w.launchContext.storage==='mirror'&&w.launchContext.path===w.imageEditor?.path&&
@@ -2699,7 +2710,7 @@ function assistantCommands(scope){
       if(converting&&(!audio||c.audioTurn!==context.turn||Object.keys(request).length!==4||
           Object.keys(args).length!==3||!['wav','flac'].includes(args.format)))return expired;
       let deadline=Infinity;
-      const foreground=()=>!host.w.minimized&&!host.w.rolled&&host.w.workspace===c.workspace&&
+      const foreground=()=>terminal?context.permission.valid():!host.w.minimized&&!host.w.rolled&&host.w.workspace===c.workspace&&
         desktop.current===c.workspace&&(desktop.active===host.w.id||c.window&&desktop.active===c.window.id);
       const fileReady=()=>current()&&performance.now()<deadline&&foreground()&&bound()&&!touched&&visible(c.window);
       const verified=async()=>{
@@ -2790,7 +2801,7 @@ function assistantCommands(scope){
       if(documentReview(c)){
         // Windows with identical titles still have distinct mounts and document tokens.
         const attached=()=>current()&&target(c)===c.window&&mounted(c)===c.view&&(guardedOffer(c)?stillOffered(c):c.window.ownerSub===owner)&&
-          c.workspace===desktop.current&&c.window.workspace===c.workspace&&!c.window.minimized&&!c.window.rolled;
+          (terminal?context.permission.valid():c.workspace===desktop.current&&c.window.workspace===c.workspace&&!c.window.minimized&&!c.window.rolled);
         if(!attached()||!foreground()||!bound())return expired;
         const stamp=documentStamp(c);
         if(!stamp)return expired;

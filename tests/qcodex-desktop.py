@@ -124,7 +124,6 @@ async function boot(){
   check(api.choices().map(x=>x.window).join(' ')==='2 3');
   check(document.elementFromPoint(440,120).dataset.window!=='2');
 }
-window.enable=textButton('Enable',e=>api.resume(e));document.body.append(enable);
 """
 
 with sync_playwright() as pw:
@@ -153,8 +152,6 @@ with sync_playwright() as pw:
     })""")==['change','poll']
     print('PASS a desktop poll and a Files write are distinguishable')
     modal=page.locator('dialog[open]')
-    def enable():
-        page.get_by_role('button',name='Enable',exact=True).click()
     def share(number="2"):
         js("id=>{api.choices();run(()=>api.share(id,signal))}",number)
         expect(modal).to_have_count(0)
@@ -221,10 +218,8 @@ with sync_playwright() as pw:
       api.stop();
       check(!link()&&!craftOwners.has(red.w)&&!red.node.classList.contains('qcodex-companion'));
       await rejected(()=>api.share('3',signal));
-      api.resume(new Event('click'));
-      check(api.state().paused);
+      check(!api.state().paused);
     }""")
-    enable()
     assert share('3')!=previous
     js("async id=>{await rejected(()=>action(id));check(!blue.text);api.stop()}",previous)
     print('PASS native dispatch, foreground companion, one target, stale link and explicit restart')
@@ -233,16 +228,25 @@ with sync_playwright() as pw:
       editor(6,'Documents/Part.dxf','cadcraft');
       editor(7,'Documents/Second.dxf','cadcraft');
     }""")
-    enable()
     drawing=share('6')
     js("""async()=>{
       check(api.tools(link()).map(t=>t.id).join(' ')==='cad-inspect');
       await rejected(()=>action());
       await rejected(()=>api.run(link(),'grid-set-cell',{cell:'A1',input:'2'},signal));
-      check((await api.run(link(),'cad-inspect',{},signal)).entityCount===6);
+      const id=link();
+      Object.defineProperty(document,'hidden',{value:true,configurable:true});
+      terminal.minimized=true;
+      desktop.active=7;desktop.current=1;
+      document.dispatchEvent(new Event('visibilitychange'));
+      check(link()===id);
+      check((await api.run(id,'cad-inspect',{},signal)).entityCount===6);
+      delete document.hidden;
+      terminal.minimized=false;
+      desktop.active=1;desktop.current=0;
+      check(link()===id);
+      check((await api.run(id,'cad-inspect',{},signal)).entityCount===6);
       api.stop()
     }""")
-    enable()
     assert share('7')!=drawing
     js("""async prior=>{
       await rejected(()=>api.run(prior,'cad-inspect',{},signal));
@@ -251,17 +255,15 @@ with sync_playwright() as pw:
     }""",drawing)
     print('PASS CADCraft permissions, exact drawing window, old link, unrelated commands refused')
     for case in ('stale','uncertain'):
-        enable()
         share()
         js("""async which=>{
           red.reject=which==='stale'?'stale':false;
           red.uncertain=which==='uncertain';
           await rejected(()=>action());
-          check(!link()&&api.state().paused&&calls===1&&red.text==='X');
+          check(!link()&&!api.state().paused&&calls===1&&red.text==='X');
           red.reject=red.uncertain=false;
         }""",case)
-    print('PASS unchanged review rejection can recover, changed selection and uncertain execution pause')
-    enable()
+    print('PASS unchanged review rejection can recover, changed selection and uncertain execution invalidates the old link')
     js("""()=>{
       window.draft=editor(40,'Documents/Shared.docx','wordcraft',owner,true);
       window.other=editor(41,'Documents/Other.docx','wordcraft',owner,true);
@@ -298,8 +300,7 @@ with sync_playwright() as pw:
       switchTo(0,1);
       api.stop();
     }""")
-    for case in ('stop','replace','move','minimize','cancel','thread'):
-        enable()
+    for case in ('stop','replace','move','cancel','thread','minimize'):
         share("40")
         js("draft.waiting=arm();window.client=new AbortController();run(()=>action(link(),client.signal))")
         page.wait_for_function("()=>draft.waiting.entered")
@@ -315,12 +316,21 @@ with sync_playwright() as pw:
           draft.w.workspace=0;terminal.minimized=false;
           switchTo(0,1);
           draft.waiting.release();draft.waiting=null;
+          if(which==='cancel'){
+            check((await task).error&&link()&&draft.text==='humanX'&&!other.text);
+            api.stop();
+            return;
+          }
+          if(which==='minimize'){
+            check(!(await task).error&&link()&&draft.text==='humanXX'&&!other.text);
+            api.stop();
+            return;
+          }
           check((await task).error&&!link()&&draft.text==='humanX'&&!other.text);
           api.model('first');
         }""",case)
     print('PASS isolated WordCraft cursor, workspace switches during and between writes, fresh read, revocation and ABA')
-    for case in ('stop','input','replace','focus','message','cancel','session'):
-        enable()
+    for case in ('stop','input','replace','message','cancel','focus','session'):
         share()
         js("gate=arm();window.client=new AbortController();run(()=>action(link(),client.signal))")
         page.wait_for_function("()=>gate.entered")
@@ -337,7 +347,18 @@ with sync_playwright() as pw:
             desktop.active=1;recordReviewVisibility(desktop,terminal);
           }
           gate.release();gate=null;
-          check((await task).error&&!link()&&calls===1&&red.text==='X'&&!blue.text);
+          if(which==='cancel'||which==='input'){
+            check((await task).error&&link()&&calls===1&&red.text==='X'&&!blue.text);
+            api.stop();
+            return;
+          }
+          if(which==='focus'){
+            check(!(await task).error&&link()&&calls===2&&red.text==='XX'&&!blue.text);
+            api.stop();
+            return;
+          }
+          const expected=which==='session'?2:1;
+          check((await task).error&&!link()&&calls===expected&&red.text==='X'.repeat(expected)&&!blue.text);
         }""",case)
     js("life.abort();check(!api.choices().length&&!api.catalog().length)")
     expect(modal).to_have_count(0)
