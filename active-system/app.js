@@ -1361,6 +1361,9 @@ class Desktop {
     w.y=Math.min(80+offset,Math.floor((height-w.h)/2));
     this.toggleMaximize(w);
     if(personal)w.ownerSub=personal.ownerSub;
+    // Bind the signed-in companion while WordCraft loads. Its native adapter
+    // still has to register this owner before the editor can be linked.
+    if(word)w.ownerSub=beside.ownerSub;
     if(['moodle','open-webui','ai-chat','assistant','qcodex','account-management','webos-chat','remote-desktop','turnover','town-clerk','motion-studio','mailcraft','ledger','gpu-text','image-studio'].includes(app))w.ownerSub=signedInSubject();
     const paired=beside&&(!background||beside.workspace!==this.current)&&this.placeCompanion(beside,w);
     this.windows.push(w);
