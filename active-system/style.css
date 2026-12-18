@@ -551,3 +551,6 @@ body { background: var(--desktop-surface); }
 .chat-assistant-settings textarea { min-height: 86px; resize: vertical; }
 .chat-assistant-settings button + button { margin-inline-start: 8px; }
 .chat-assistant-settings small { display: block; font-size: 14px; color: #c2cdd5; }
+/* Show the selected editor above other documents while qcodex retains focus.
+   Moving iframe nodes in the DOM would reload their unsaved buffers. */
+.window.qcodex-companion:not(.focused) { z-index: 6; }

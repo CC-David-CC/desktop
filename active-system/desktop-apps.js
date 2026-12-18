@@ -95,6 +95,7 @@ function publicAppContent(id,desktop,w){
       try{const registry=await publicCommandRegistry(),owner=w.ownerSub||signedInSubject();if(owner)host.commands=registry.scope({windowId:String(w.id),appId:id,owner,guardDocumentResults:assistantDocumentApps.has(id),isOpen:()=>desktop.windows.includes(w)});}catch(error){console.error('App command service unavailable',error);}
       if(!placeholder.isConnected||desktop&&!desktop.windows.includes(w))return;
       if(id==='qcodex'&&(!w.ownerSub||session!==currentSession||w.ownerSub!==signedInSubject()))return;
+      if(id==='qcodex')host.connectDesktop=function(options){return qcodexDesktop(this,session,options);};
       let entry=module;
       if(id==='weather'||id==='weather-maps'){
         const service=await locationReady;
@@ -584,27 +585,30 @@ function openMirrorDocument(desktop,owner,path){if(owner!==signedInSubject())ret
  desktop.open(app,Object.freeze({version:1,storage:'mirror',path,owner}));
 }
 
+// Re-evaluate the actual menu on every request and again after confirmation.
+function desktopLauncherApps(resource,valid){
+  const result=new Map();
+  const background=new Set(typeof viewerProfile!=='undefined'?viewerProfile?.backgroundTools:[]);
+  function visit(entries){
+    for(const entry of entries){
+      if(entry.children){visit(entry.children);continue;}
+      const id=applicationIds[entry.name];
+      if(id && id!==resource && !background.has(id) && !entry.disabled && !entry.action && !entry.separator &&
+         enabledApp(id) && !menuDisabledTitle(entry))
+        result.set(id,applicationName(id,entry.name));
+    }
+  }
+  if(valid())visit(visibleMenuEntries(desktopMenu,true));
+  return result;
+}
+
 // Mounted by both WebOS chat launchers. Only the desktop can authorize launches.
 function chatAssistantBar(host,ctx,valid,resource,selection) {
   const bar=make('div','chat-assistant-bar');
   host.desktop?.trackChatFrameFocus?.(host.w,bar,valid,host.signal);
   bar.style.cssText='display:flex;gap:.5rem;align-items:center;padding:.35rem .6rem;flex-wrap:wrap';
   const notice=make('span');notice.setAttribute('role','status');
-  const apps=()=>{
-    const result=new Map();
-    const background=new Set(typeof viewerProfile!=='undefined'?viewerProfile?.backgroundTools:[]);
-    function visit(entries){
-      for(const entry of entries){
-        if(entry.children){visit(entry.children);continue;}
-        const id=applicationIds[entry.name];
-        if(id && id!==resource && !background.has(id) && !entry.disabled && !entry.action && !entry.separator &&
-           enabledApp(id) && !menuDisabledTitle(entry))
-          result.set(id,applicationName(id,entry.name));
-      }
-    }
-    if(valid())visit(visibleMenuEntries(desktopMenu,true));
-    return result;
-  };
+  const apps=()=>desktopLauncherApps(resource,valid);
   let actions=new AbortController(),directCommands;
   const actionSignal=()=>AbortSignal.any([host.signal,actions.signal]);
   async function launch(query,signal=actionSignal(),beside){
@@ -1702,12 +1706,12 @@ function notifyCraftWindows(){
   queueMicrotask(()=>{craftWindowsQueued=false;window.dispatchEvent(new Event('webos:craft-windows'));});
 }
 function recordReviewVisibility(desktop,w){
-  if(!isCraftApp(w.app)&&!['ai-chat','open-webui','image-editor','replicad'].includes(w.app))return;
-  const chat=w.app==='ai-chat'||w.app==='open-webui';
+  const chat=w.app==='ai-chat'||w.app==='open-webui'||w.app==='qcodex';
+  if(!chat&&!isCraftApp(w.app)&&!['image-editor','replicad'].includes(w.app))return;
   const prior=reviewVisibility.get(w);
   if(w.minimized||w.rolled||w.workspace!==desktop.current||chat&&desktop.active!==w.id)reviewVisibility.delete(w);
   else if(reviewVisibility.get(w)?.workspace!==desktop.current)reviewVisibility.set(w,{workspace:desktop.current});
-  if(prior!==reviewVisibility.get(w)&&(isCraftApp(w.app)||craftSessions.has(w)))notifyCraftWindows();
+  if(prior!==reviewVisibility.get(w)&&(isCraftApp(w.app)||w.app==='qcodex'||craftSessions.has(w)))notifyCraftWindows();
 }
 const inspectImage=c=>c.appId==='image-editor'&&c.id==='inspect-size-v1';
 const reviewModel=c=>c.appId==='replicad'&&['inspect-model-v2','set-parameters-v2'].includes(c.id);
@@ -1867,7 +1871,7 @@ function attachBlankReturn(host,session,owner,workspace,w,node,navigationSignal)
   const controls=node.querySelector('.window-caption .window-controls');
   if(!controls||!eligible())return;
   const cleanup=new AbortController(),options={signal:cleanup.signal};
-  const back=textButton('Back to chat',e=>{
+  const back=textButton(chat.app==='qcodex'?'Back to qcodex':'Back to chat',e=>{
     if(!e.isTrusted||!desktop.singleApp||!back.isConnected||desktop.active!==w.id)return;
     if(!eligible())return retire();
     desktop.activateWindow(chat);
@@ -1883,8 +1887,319 @@ function attachBlankReturn(host,session,owner,workspace,w,node,navigationSignal)
 }
 
 // Called on the mounted chat host. The socket gets opaque list IDs, never document tokens.
+// qcodex owns one transient desktop connection for the lifetime of its VM.
+// The guest gets a small command vocabulary. All bindings, native offers and
+// consent decisions stay here. Launching a window never grants editor access.
+function qcodexDesktop(host,session,{signal,notify}){
+  const {w:source,desktop}=host,owner=source.ownerSub;
+  const lifetime=AbortSignal.any([host.signal,signal]);
+  const connected=()=>!lifetime.aborted&&source.app==='qcodex'&&owner&&source.ownerSub===owner&&
+    session===host.session()&&session?.public?.kind==='registered'&&session.public.sub===owner&&
+    owner===host.storage.signedInSubject()&&desktop.windows.includes(source);
+  const visible=w=>w&&!w.minimized&&!w.rolled&&desktop.current===w.workspace&&
+    desktop.windows.includes(w)&&reviewVisibility.get(w);
+  const foreground=()=>connected()&&desktop.active===source.id&&!document.hidden&&visible(source);
+  const stale=()=>{throw Error('Return to qcodex and check the current window in Apps.');};
+  const requireActive=()=>foreground()||stale();
+  const editable=id=>isCraftApp(id)&&!isProgram(id);
+  const apps=()=>desktopLauncherApps(source.app,connected);
+  let grant,operation,paused=false,notice='',thread,companion;
+  if(!connected())stale();
+
+  function highlight(w){
+    companion?.classList.remove('qcodex-companion');
+    companion=w&&desktop.root.querySelector('[data-window="'+w.id+'"]');
+    companion?.classList.add('qcodex-companion');
+  }
+
+  function candidate(w){
+    if(!connected()||!visible(w)||w.ownerSub!==owner||!editable(w.app))return;
+    const editor=craftEditors.get(w),file=editor?.resource();
+    if(!file||file.path!=null&&(typeof file.path!=='string'||!file.path.trim()||unsafeFileLabel.test(file.path)))return;
+    return {w,editor,file};
+  }
+  function choices(){
+    return desktop.windows.flatMap(w=>{
+      const target=candidate(w);
+      if(!target)return [];
+      return [{window:String(w.id),app:w.app,name:craftNames[w.app],path:target.file.path||'Untitled',
+        busy:craftOwners.has(w)&&craftOwners.get(w)!==grant,linked:grant?.w===w&&grant.valid()}];
+    });
+  }
+  function state(){
+    const g=grant?.valid()?grant:null;
+    return {paused,notice,busy:!!operation,linked:g?{app:g.w.app,window:String(g.w.id),
+      name:craftNames[g.w.app],path:g.file.path||'Untitled',link:g.link}:null};
+  }
+  function end(message,block=true){
+    const g=grant;
+    highlight(null);
+    paused=block;
+    notice=message;
+    grant=null;
+    if(g){
+      if(craftSessions.get(source)===g)craftSessions.delete(source);
+      if(craftOwners.get(g.w)===g)craftOwners.delete(g.w);
+      g.controller.abort();
+      notifyCraftWindows();
+    }
+    operation?.abort();
+    notify();
+  }
+  function check(){
+    if(!foreground())highlight(null);
+    if(grant&&!grant.valid())end('You’re in control. Live editing stopped.');
+    else if(operation&&!foreground())operation.abort();
+    else notify();
+  }
+  window.addEventListener('webos:craft-windows',check,{signal:lifetime});
+  document.addEventListener('visibilitychange',check,{signal:lifetime});
+  lifetime.addEventListener('abort',()=>end('Desktop disconnected.'),{once:true});
+
+  // Never queue an action behind a dialog, another tab or a different file.
+  async function exclusive(cancel,fn){
+    const active=requireActive();
+    if(paused)throw Error('Desktop actions are paused. Ask the user to allow requests in Apps.');
+    if(operation)throw Error('Another desktop action is in progress. Wait for its result.');
+    const controller=new AbortController();
+    const signal=AbortSignal.any([cancel,lifetime,controller.signal,AbortSignal.timeout(120000)]);
+    const guard=()=>!signal.aborted&&foreground()===active||stale();
+    operation=controller;
+    notify();
+    try{guard();return await fn(signal,guard);}
+    finally{controller.abort();operation=null;notify();}
+  }
+  function stop(){
+    end('Desktop actions stopped. Bash and Files are still connected.');
+  }
+  function resume(event){
+    if(!event.isTrusted||!foreground()||operation||grant)return;
+    paused=false;
+    notice='';
+    notify();
+  }
+  function model(id){
+    // A new or resumed CLI conversation cannot inherit a live editor.
+    if(thread!==undefined&&id!==thread&&(grant||operation))end('The conversation changed. Live editing stopped.');
+    thread=id;
+  }
+  function catalog(){
+    return [...apps()].map(([id,name])=>({id,name,editor:editable(id)}));
+  }
+  const extension={docx:'wordcraft',xlsx:'gridcraft',pdf:'pdfcraft'};
+  function open(query,cancel,event){
+    return exclusive(cancel,async(signal,guard)=>{
+      if(grant)throw Error('Finish live editing before opening another app.');
+      let app,path,file,existing;
+      const menu=apps();
+      if(query.startsWith('/workspace/')){
+        path=query.slice(11);
+        app=Object.hasOwn(extension,path.split('.').pop().toLowerCase())?extension[path.split('.').pop().toLowerCase()]:null;
+        if(!app||!path.includes('.')||!menu.has(app)||unsafeFileLabel.test(path)||path.includes('\\')||
+           path.split('/').some(p=>!p||p==='.'||p==='..'||p.trim()!==p))
+          throw Error('Choose an exact DOCX, XLSX or PDF path under /workspace.');
+      }else{
+        const name=query.trim().toLowerCase();
+        const found=[...menu].filter(([id,label])=>id.toLowerCase()===name||label.toLowerCase()===name);
+        if(found.length!==1)throw Error('Choose one exact app ID from webos apps.');
+        app=found[0][0];
+      }
+      const label=menu.get(app);
+      async function version(){
+        guard();
+        const ctx=await host.storage.accountFileContext();
+        guard();
+        if(ctx.owner!==owner||!ctx.valid())stale();
+        let v;
+        try{v=await ctx.files.version(path,{signal});}catch{throw Error('Check the saved file in Files.');}
+        guard();
+        if(!ctx.valid()||!/^[a-f0-9]{64}$/.test(v?.sha256))stale();
+        return {owner,path,sha256:v.sha256,...accountRevision(v)};
+      }
+      function alreadyOpen(){
+        const location=desktop.accountFileLocation(file,app);
+        if(!location)return null;
+        const {w}=location,binding=w.launchContext;
+        if(location.desktop!==desktop||!candidate(w)||craftEditors.get(w).resource().path!==path||
+           binding?.sha256!==file.sha256||binding.acceptedRevision!==file.acceptedRevision)
+          throw Error('This file already has a different or unavailable window. Check the editor first.');
+        return w;
+      }
+      if(path){file=await version();existing=alreadyOpen();}
+      const prompt=existing?'Show the open '+label+' window? It may include unsaved changes.':'Open '+label+'?';
+      if(!event?.isTrusted||path){
+        const accepted=await host.ui.confirm(prompt,{title:'qcodex wants to open an app',confirmLabel:'Open',
+          requireTrustedClick:true,signal,review:{rows:path?[['File',path]]:[['App',label]],
+            notice:'This opens a window. Live editing needs separate permission.'}});
+        guard();
+        if(!accepted)throw Error('Opening the app was cancelled. Do not retry without a new request.');
+      }
+      if(path&&(JSON.stringify(file)!==JSON.stringify(await version())||alreadyOpen()!==existing))stale();
+      guard();
+      if(apps().get(app)!==label)stale();
+      highlight(null);
+      const w=existing||(path?desktop.openAccountFile(app,file,{matchAppOnly:true,beside:source}):
+        desktop.launch(app,undefined,undefined,source));
+      if(!w||w.app!==app||!desktop.windows.includes(w))stale();
+      if(!editable(app))return {app,window:String(w.id),status:'Launched',editor:false};
+      editorReturn(host,w,lifetime);
+      // On a phone a new window temporarily replaces the terminal. Only
+      // return focus during this synchronous launch, never after a user move.
+      if(!existing&&desktop.active===w.id)desktop.activateWindow(source);
+      highlight(w);
+      const start=performance.now();
+      while(!signal.aborted&&performance.now()-start<30000){
+        if(!connected()||desktop.active!==source.id||!visible(w))break;
+        const ready=candidate(w);
+        if(ready?.editor.stamp()){
+          if(path&&ready.file.path!==path)stale();
+          return {app,window:String(w.id),status:existing?'Already open. May include unsaved changes.':'Ready',
+            next:'webos use '+w.id};
+        }
+        await new Promise(resolve=>setTimeout(resolve,120));
+      }
+      return {app,window:String(w.id),status:'Launched. Readiness unconfirmed. Check webos windows.'};
+    });
+  }
+
+  const policy=context=>context.permission===grant&&grant?.valid()?grant.policy:null;
+  const dispatch=assistantCommands.call(host,policy);
+  const link=w=>w.id+'-'+crypto.randomUUID().slice(0,8);
+  function share(number,cancel){
+    return exclusive(cancel,async(signal,guard)=>{
+      if(grant)throw Error('An editor is already connected. Check webos windows.');
+      const target=candidate(desktop.windows.find(w=>String(w.id)===number));
+      if(!target||craftOwners.has(target.w))throw Error('Choose a ready, unshared editor from webos windows.');
+      const {w,editor,file}=target;
+      const app=craftNames[w.app],stamp=editor.stamp(),binding=w.launchContext;
+      const active=foreground(),view=visible(w);
+      const same=()=>foreground()===active&&visible(w)===view&&candidate(w)?.editor===editor&&
+        editor.resource()===file&&w.launchContext===binding&&editor.stamp()===stamp&&!craftOwners.has(w);
+      if(!stamp||!same())stale();
+      const detail=w.app==='wordcraft'?'Text can include hidden or tracked changes.':
+        w.app==='gridcraft'?'AutoSave can save edits, including Undo and Redo.':
+        'Share page details, change pages and rotate a page. PDF text and images stay private to these controls.';
+      const beside=!!desktop.placeCompanion&&!desktop.singleApp&&!desktop.mobile&&desktop.workWidth()>=1100&&
+        desktop.viewport.clientHeight>=480&&!(source.tileSide&&w.tileSide&&source.tileSide!==w.tileSide);
+      const accepted=await host.ui.confirm('Allow this qcodex terminal and its commands to read and edit this window until you stop or take over?',{
+        title:'Live editing in '+app,confirmLabel:beside?'Allow side by side':'Allow live editing',
+        signal,requireTrustedClick:true,review:{rows:[['Window '+number,file.path||'Untitled']],
+          notice:detail+' Results may go to the model and saved chat. You can stop at any time.'}});
+      guard();
+      if(!accepted)throw Error('Live editing declined. Do not retry without a new request.');
+      if(!same())stale();
+
+      const controller=new AbortController(),key=crypto.randomUUID();
+      const g={w,editor,file,controller,signal:controller.signal,link:link(w),stamp,binding,
+        policy:{applications:true,key,fileScopeKey:key},
+        valid:()=>grant===g&&craftOwners.get(w)===g&&craftSessions.get(source)===g&&
+          !controller.signal.aborted&&foreground()===active&&visible(w)===view&&
+          candidate(w)?.editor===editor&&editor.resource()===file,
+        matches:(context,p)=>g.valid()&&context.permission===g&&p===g.policy,
+        nextRequest:()=>controller.signal,
+        begin(id,args){
+          if(!g.valid()||g.busy)return false;
+          g.busy=true;
+          notice=craftActivity(id,args);
+          notify();
+          return true;
+        },
+        done(id,args){
+          g.busy=false;
+          if(!g.valid())return;
+          g.stamp=editor.stamp();
+          g.binding=w.launchContext;
+          notice=craftActivity(id,args,true);
+          notify();
+        },
+        interrupted(){g.end('Check the document. The last action could not be confirmed.');},
+        end(message){if(grant===g)end(message);}
+      };
+      grant=g;
+      craftSessions.set(source,g);
+      craftOwners.set(w,g);
+      editor.onInput(()=>g.end('You’re in control. Live editing stopped.'),g.signal);
+      if(beside&&desktop.placeCompanion(source,w))desktop.render();
+      highlight(w);
+      if(!g.valid()){g.end('The window changed. Live editing stopped.');stale();}
+      notice='Live editing is on. You can take over at any time.';
+      notifyCraftWindows();
+      return state().linked;
+    });
+  }
+
+  async function run(linkId,id,args,cancel){
+    const g=grant;
+    if(!g?.valid()||linkId!==g.link)throw Error('This link is no longer active. Check webos windows.');
+    if(!craftTools[g.w.app].includes(id))throw Error('Unsupported action for this editor.');
+    return exclusive(cancel,async(signal,guard)=>{
+      const current=()=>{guard();if(!g.valid()||linkId!==g.link)stale();};
+      const unchanged=()=>g.valid()&&g.stamp&&g.editor.stamp()===g.stamp&&g.w.launchContext===g.binding;
+      try{
+        current();
+        // Use the same bounded native chain as Open WebUI. Never rebase
+        // a new list on an unverified edit, a Save As or a different mount.
+        if(!g.list||g.step===6||performance.now()>=g.refresh){
+          // GridCraft can finish AutoSave while the user is reading or
+          // the model is thinking. Require its native same-edit proof even
+          // when the previous six-step list is too old for another action.
+          if(!unchanged()&&g.autosave&&g.w.app==='gridcraft'){
+            const saved=await g.editor.afterAutosave(g.autosave);
+            current();
+            if(!saved?.key||saved.key!==g.editor.stamp())stale();
+            g.stamp=saved.key;
+            g.binding=g.w.launchContext;
+            g.autosave=null;
+          }
+          if(!unchanged())stale();
+          g.turn=crypto.randomUUID();
+          g.step=0;
+          g.refresh=performance.now()+55000;
+          g.list=await dispatch('list',null,{signal,guardSignal:g.signal,turn:g.turn,
+            permission:g,editorRequest:unchanged});
+          current();
+          if(!g.list?.craftLive||!unchanged())stale();
+        }
+        const index=g.list.commands.findIndex(c=>c.id===id&&c.windowId===String(g.w.id)&&c.appId===g.w.app);
+        if(index<0||!g.list.craftLive.includes(index))stale();
+        const result=await dispatch('execute',{id:g.list.id,index,args,craftStep:++g.step},
+          {signal,guardSignal:g.signal,turn:g.turn,permission:g});
+        current();
+        if(!result||result.error)stale();
+        return result;
+      }catch{
+        g.end('Check the document before continuing. Live editing stopped.');
+        throw Error('Could not confirm this action. Check the document and do not repeat the edit automatically.');
+      }
+    });
+  }
+  function tools(linkId){
+    if(!grant?.valid()||grant.link!==linkId)stale();
+    const w=grant.w;
+    return window.codiDesktopCommands.list().filter(c=>c.appId===w.app&&c.windowId===String(w.id)&&reviewCraft(c))
+      .map(({id,description,parameters})=>({id,description,parameters}));
+  }
+  function view(event){
+    if(!event.isTrusted||!grant?.valid())return;
+    const w=grant.w;
+    end('You’re in control. Live editing stopped.');
+    editorReturn(host,w,lifetime);
+    desktop.activateWindow(w);
+  }
+  function history(direction,event){
+    if(!event.isTrusted||!grant?.valid()||operation||!['undo','redo'].includes(direction))return;
+    // A user-initiated history step invalidates in-flight model arguments.
+    grant.link=link(grant.w);
+    const id=craftTools[grant.w.app].find(c=>c.endsWith('-history'));
+    return run(grant.link,id,{direction},lifetime);
+  }
+  return Object.freeze({catalog,choices,state,open,share,run,tools,history,model,stop,resume,view,
+    interrupt(){if(operation||grant)stop();}});
+}
+
 function assistantCommands(scope){
   const host=this,desktop=host.desktop,session=host.session(),owner=host.w.ownerSub;
+  const terminal=host.w.app==='qcodex';
   const live=()=>owner && !host.signal.aborted && host.session()===session &&
     host.storage.signedInSubject()===owner && desktop.windows.includes(host.w);
   const snapshots=new Map();
@@ -1941,12 +2256,17 @@ function assistantCommands(scope){
   const dispatch=async (action,request,context)=>{
     const registry=window.codiDesktopCommands;
     if(!registry||!live()||!context||context.signal?.aborted)return null;
+    // The terminal has no chat policy, unbound command list or generic RPC.
+    // Its adapter must already own the editor, even for discovery of commands.
+    if(terminal&&(!context.guardSignal||!context.permission||context.permission!==craftSessions.get(host.w)||
+      !context.permission.valid()||!['list','execute'].includes(action)))return null;
     const stop=new AbortController();
     const signal=AbortSignal.any([host.signal,stop.signal,...(context.signal?[context.signal]:[])]);
     const current=()=>!signal.aborted && live() && window.codiDesktopCommands===registry;
     const reviewVisible=w=>w&&!w.minimized&&!w.rolled&&w.workspace===desktop.current&&reviewVisibility.get(w);
     const eligible=(c,w,view)=>current()&&session?.public?.kind==='registered'&&session.public.sub===owner&&
-      ['ai-chat','open-webui'].includes(host.w.app)&&host.w.ownerSub===owner&&desktop.active===host.w.id&&
+      (terminal?reviewCraft(c)&&!isProgram(c.appId)&&context.permission.w===w:
+        ['ai-chat','open-webui'].includes(host.w.app))&&host.w.ownerSub===owner&&desktop.active===host.w.id&&
       context.guardSignal&&!context.guardSignal.aborted&&reviewVisible(host.w)&&reviewVisible(w)&&
       (reviewCraft(c)?w.ownerSub===owner&&craftEditors.has(w)&&!document.hidden&&
         (!craftOwners.has(w)||craftOwners.get(w)===craftSessions.get(host.w)):
@@ -2021,9 +2341,10 @@ function assistantCommands(scope){
           }else permission.scope=p.fileScopeKey;
         }
         const inputSignal=permission&&context.guardSignal?permission.nextRequest():null;
-        const steps=permission&&host.w.app==='open-webui'?{next:1,busy:false}:null;
+        const steps=permission&&(terminal||host.w.app==='open-webui')?{next:1,busy:false}:null;
         const program=permission&&isProgram(permission.w.app)?{input:false,read:false}:null;
         const commands=registry.list().filter(c=>c.id!=='new-blank'&&target(c)&&!assistantOpeningWindows.has(target(c))&&allowed(c,p)&&
+          (!terminal||reviewCraft(c)&&!isProgram(c.appId)&&target(c)===permission?.w)&&
           (!isProgram(c.appId)||context.guardSignal&&permission?.w===target(c)&&permission.valid())&&
           (!permission||!reviewCraft(c)||target(c)===permission.w)&&
           (!assistantDocumentApps.has(c.appId)||documentReview(c)&&c.documentToken&&mounted(c))&&
@@ -2031,7 +2352,7 @@ function assistantCommands(scope){
           (c.appId!=='files'||(inspectFiles(c)||reviewFile(c)&&filePage(c,p)?.paths.size||
             audio&&convertFile(c)&&filePage(c,p)?.recordings?.size)&&
             target(c).workspace===desktop.current&&!target(c).minimized&&!target(c).rolled)).map(c=>({...c}));
-        if(p.applications===true&&available('files'))commands.push({appId:'files',windowId:'new',id:'inspect-folder'});
+        if(!terminal&&p.applications===true&&available('files'))commands.push({appId:'files',windowId:'new',id:'inspect-folder'});
         const capturedEditors=new Map();
         for(const c of commands){
           if(guardedOffer(c)){
@@ -2070,13 +2391,13 @@ function assistantCommands(scope){
               format:{type:'string',enum:['wav','flac']}},required:['path','revision','format'],additionalProperties:false};
           }
         }
-        if(p.applications===true&&available('weather')){
+        if(!terminal&&p.applications===true&&available('weather')){
           commands.push({appId:'weather',windowId:'new',id:'forecast',
             description:'Show Weather for a named city or visible saved place. Ask the user to choose when multiple labels are returned.',
             parameters:{type:'object',properties:{city:{type:'string',minLength:2,maxLength:120}},
               required:['city'],additionalProperties:false}});
         }
-        if(p.calculator===true&&available('calculator')){
+        if(!terminal&&p.calculator===true&&available('calculator')){
           commands.push({appId:'calculator',windowId:'new',id:'calculate',
             description:'Calculate an expression in this calculator window.',
             parameters:{type:'object',required:['expression'],properties:{
@@ -2362,6 +2683,8 @@ function assistantCommands(scope){
                 // A manual edit or another turn cannot rebase an outstanding request.
                 if(nextOffer?.key!==next)stale();
                 if(review.mutation&&nextOffer.dirty)chain.edited=true;
+                if(terminal&&c.appId==='gridcraft')
+                  c.permission.autosave=chain.edited&&nextOffer.dirty?nextOffer:null;
                 const capture=Promise.resolve(nextOffer);
                 for(const other of snapshots.get(list)??[]){
                   if(other.steps!==chain||other.editor!==c.editor)continue;

@@ -12,7 +12,15 @@ Desktop reads the small public `assets/desktop/cache-manifest.json` before loadi
 
 The manifest's `id` is a 64-character SHA-256 hash of the combined bootstrap script, viewer profile and app catalog. Its optional `release` is the 40-character WebOS parent commit. Change the parent commit for each edition, including updates to desktop code that leave the app catalog unchanged. A change to either value signals an update. The check bypasses the browser cache and sends no account credentials or referring URL. It does not turn on the old offline service worker.
 
-See [how WebOS caches public apps and publishes updates](https://github.com/CC-David-CC/WebOS/blob/webos/qcodex/deploy/PUBLIC-APP-CACHE.md).
+See [how WebOS caches public apps and publishes updates](https://github.com/CC-David-CC/WebOS/blob/webos/qcodex-desktop/deploy/PUBLIC-APP-CACHE.md).
+
+## Use a document from qcodex
+
+Sign in and open **Programming**, **qcodex**, **Open terminal**. In **Apps**, choose an app or **Edit together** beside a WordCraft, GridCraft or PdfCraft document. Check the file and window number before approving. Type `qcodex` in Bash and ask for one change. You can also ask qcodex to find an app and request that it open. Read the [terminal and document guide](https://github.com/CC-David-CC/webos-qcodex/blob/webos/qcodex-desktop/README.md).
+
+Desktop exposes this connection only to the signed-in qcodex window. The launch menu uses the same filtered registry as the chat clients. The terminal can link one editor at a time. Its linked actions pass through the native command registry, target checks and shared Undo and Redo. Switching to the editor, changing the document, stopping, switching conversations or ending the account session invalidates the link. A GridCraft AutoSave must prove it saved the same edit before a command can continue.
+
+Use `tests/qcodex-desktop.py` with Playwright and Chromium to check targeting, interruptions, shared history and revocation. Run the existing `tests/assistant-*.py` checks against both chat clients before shipping changes to the shared adapter. Follow the [release steps](https://github.com/CC-David-CC/WebOS/blob/webos/qcodex-desktop/deploy/QCODEX.md) with matching guest and gateway revisions.
 
 ## Source history
 

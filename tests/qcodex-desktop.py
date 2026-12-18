@@ -1,0 +1,183 @@
+"""Offline checks for the signed terminal's Desktop adapter and native command scope."""
+import os
+from pathlib import Path
+from playwright.sync_api import sync_playwright, expect
+
+root = Path(__file__).resolve().parents[1]
+runtime = Path(os.environ.get("WEBOS_RUNTIME",root.parent / "runtime"))
+origin = 'https://desktop.test/'
+fixture = r"""
+const make=(tag,cls='',text='')=>Object.assign(document.createElement(tag),{className:cls,textContent:text});
+const textButton=(text,onclick)=>Object.assign(make('button','',text),{onclick});
+const check=(test,label='check failed')=>{if(!test)throw Error(label)};
+const feedback=()=>{};
+const desktopMenu=[{children:[{name:'WordCraft'},{name:'Files'},{name:'qcodex'},{name:'Worker'},
+  {name:'Off',disabled:true},{name:'Menu action',action:true},{name:'Unavailable'}]}];
+const applicationIds={'WordCraft':'wordcraft',Files:'files',qcodex:'qcodex',Off:'off',
+  'Menu action':'action',Worker:'worker',Unavailable:'absent'};
+const viewerProfile={backgroundTools:['worker']};
+const visibleMenuEntries=menu=>menu,applicationName=(id,name)=>name,menuDisabledTitle=()=>false;
+const unavailable=new Set(['absent']),enabledApp=id=>!unavailable.has(id);
+let currentSession={public:{kind:'registered',sub:'member'}};
+const owner='member',signedInSubject=()=>currentSession?.public.sub;
+const life=new AbortController(),{signal}=life;
+const terminal={id:1,app:'qcodex',workspace:0,ownerSub:owner};
+const launches=[];
+const desktop={active:1,current:0,root:document.body,windows:[terminal],
+  launch(app){launches.push(app);const w={id:100+launches.length,app,workspace:0};this.windows.push(w);return w;},
+  accountFileLocation(){return null;},openAccountFile(){throw Error('unexpected launch')}};
+recordReviewVisibility(desktop,terminal);
+let sha='a'.repeat(64),calls=0;
+const host={w:terminal,signal,desktop,session:()=>currentSession,ui:{confirm:confirmDesktop},
+  storage:{signedInSubject,accountFileContext:async()=>({owner,valid:()=>true,
+    files:{version:async()=>({sha256:sha})}})}};
+const accountRevision=()=>({});
+let registry,api,red,blue,task,gate;
+const arm=()=>{let release;const promise=new Promise(r=>{release=r});return {release,promise}};
+const run=fn=>{task=fn().then(value=>({value}),e=>({error:e.message}))};
+const link=()=>api.state().linked?.link;
+const action=(l=link(),s=signal)=>api.run(l,'insert-text',{mode:'at-cursor',text:'X'},s);
+const rejected=async f=>{let failed=false;try{await f()}catch{failed=true}check(failed,'expected rejection')};
+function editor(id,path,app='wordcraft',account=owner) {
+  const w={id,ownerSub:account,workspace:0,app};
+  const node=make('section','window');
+  node.style.cssText='left:400px;top:20px;height:200px;width:320px';
+  node.dataset.window=id;
+  node.appView={element:node,signal};
+  desktop.windows.push(w);
+  document.body.append(node);
+  const t={w,node,text:'',file:{path},version:1,life:new AbortController(),input:new EventTarget()};
+  const control={w,signal};
+  const scope=registry.scope({windowId:String(id),appId:app,owner:account,guardDocumentResults:true,isOpen:()=>desktop.windows.includes(w)});
+  scope.bindDocument(()=>t.life.signal);
+  const bridge={resource:()=>t.file,stamp:()=>scope.documentToken()+'-'+t.version,
+    capture:async()=>({key:bridge.stamp(),dirty:false}),
+    review:async()=>{
+      if(gate){gate.entered=true;await gate.promise;}
+      return {path:t.file.path,dirty:false,review:{details:'Insert one word',rows:[],mutation:true}};
+    },onInput:(handler,signal)=>t.input.addEventListener('change',handler,{signal})};
+  attachCraftHost(control,currentSession);
+  t.dispose=control.connectCraft(bridge,signal);
+  scope.register({id:'insert-text',description:'Insert text'}, async(args,{signal})=>{
+    const grant=control.claimCraftReview(signal,'insert-text',args);
+    check(grant&&await grant.verified());
+    grant.check();
+    t.text+=args.text;t.version++;calls++;
+    grant.finish(bridge.stamp(),await bridge.capture());
+    return {status:'inserted'};
+  });
+  scope.register({id:'private',description:'Unrelated'},()=>{throw Error('unsupported operation')});
+  recordReviewVisibility(desktop,w);
+  return t;
+}
+async function boot(){
+  const {createCommandRegistry}=await import('/registry.mjs');
+  registry=window.codiDesktopCommands=createCommandRegistry({currentSubject:signedInSubject,currentSession:()=>currentSession});
+  red=editor(2,'Documents/Red.docx');
+  blue=editor(3,'Documents/Blue.docx');
+  editor(4,'Other.docx','wordcraft','other');
+  editor(5,'Python','notebook');
+  api=qcodexDesktop(host,currentSession,{signal,notify(){}});
+  api.model('first');
+  check(api.catalog().map(x=>x.id).join(' ')==='wordcraft files');
+  check(api.choices().map(x=>x.window).join(' ')==='2 3');
+  check(document.elementFromPoint(440,120).dataset.window!=='2');
+}
+window.enable=textButton('Enable',e=>api.resume(e));document.body.append(enable);
+"""
+
+with sync_playwright() as pw:
+    browser = pw.chromium.launch(executable_path=os.getenv("CHROMIUM"))
+    page = browser.new_page(service_workers="block")
+    page.set_default_timeout(5000)
+    errors = []
+    page.on('pageerror',lambda err:errors.append(str(err)))
+    page.route('**/*',lambda r:r.fulfill(content_type='text/html',body='<body></body>') if r.request.url==origin else r.abort())
+    page.route(origin+'registry.mjs',lambda r:r.fulfill(path=runtime/'active-system/assets/desktop/command-registry.mjs',content_type='text/javascript'))
+    page.goto(origin)
+    page.add_style_tag(path=str(root/'active-system/style.css'))
+    page.add_script_tag(path=str(root/'active-system/desktop-apps.js'))
+    page.add_script_tag(content=fixture)
+    js=page.evaluate
+    js("boot()")
+    modal=page.locator('dialog[open]')
+    allow=modal.get_by_role('button',name='Allow live editing')
+    def enable():
+        page.get_by_role('button',name='Enable',exact=True).click()
+    def share(number="2"):
+        js("id=>run(()=>api.share(id,signal))",number)
+        allow.click()
+        result=js("task")
+        assert result['value']['window']==number
+        return result['value']['link']
+
+    js("""async()=>{
+      for(const name of ['qcodex','absent','/workspace/../fail.docx','/workspace//a.pdf',
+        '/workspace/file.txt','/workspace/a\\u202eb.pdf','/workspace/Documents/Space .docx/..'])
+        await rejected(()=>api.open(name,signal));
+      for(const id of ['4','5','999'])await rejected(()=>api.share(id,signal));
+      run(()=>api.open('Files',signal));
+    }""")
+    modal.get_by_role('button',name='Open').evaluate('b=>b.click()')
+    expect(modal).to_be_visible()
+    js("unavailable.add('files');true")
+    modal.get_by_role('button',name='Open').click()
+    assert 'error' in js("task") and js("launches.length")==0
+    js("unavailable.clear();run(()=>api.open('Files',signal))")
+    modal.get_by_role('button',name='Open').click()
+    assert js("task")['value']['editor'] is False
+    js("run(()=>api.open('/workspace/Documents/file.docx',signal))")
+    expect(modal).to_contain_text('Documents/file.docx')
+    js("sha='b'.repeat(64)")
+    modal.get_by_role('button',name='Open').click()
+    assert 'error' in js("task") and js("launches")==['files']
+    js("run(()=>api.share('2',signal))")
+    expect(modal).to_contain_text('Red.docx')
+    js("red.file={path:'Documents/New.docx'}")
+    allow.click()
+    assert 'error' in js("task") and not js('link()')
+    print('PASS filtered menu, trusted launch, availability, saved version and approval target')
+
+    previous=share()
+    js("""async()=>{
+      check(document.elementFromPoint(440,120).closest('.window')===red.node,'wrong visible window');
+      check(api.tools(link()).map(t=>t.id).join(' ')==='insert-text');
+      await rejected(()=>api.run(link(),'private',{},signal));
+      await rejected(()=>api.run(link(),'notebook-run',{},signal));
+      await rejected(()=>api.share('3',signal));
+      await action();
+      check(red.text==='X'&&!blue.text&&calls===1);
+      api.stop();
+      check(!link()&&!craftOwners.has(red.w)&&!red.node.classList.contains('qcodex-companion'));
+      await rejected(()=>api.share('3',signal));
+      api.resume(new Event('click'));
+      check(api.state().paused);
+    }""")
+    enable()
+    assert share('3')!=previous
+    js("async id=>{await rejected(()=>action(id));check(!blue.text);api.stop()}",previous)
+    print('PASS native dispatch, foreground companion, one target, stale link and explicit restart')
+    for case in ('stop','input','replace','focus','message','cancel','session'):
+        enable()
+        share()
+        js("gate=arm();window.client=new AbortController();run(()=>action(link(),client.signal))")
+        page.wait_for_function("()=>gate.entered")
+        js("""async which=>{
+          await rejected(()=>action());
+          if(which==='input')red.input.dispatchEvent(new Event('change'));
+          if(which==='stop')api.stop();
+          if(which==='replace')red.file={path:red.file.path};
+          if(which==='message')api.model('second');
+          if(which==='cancel')client.abort();
+          if(which==='session')currentSession={public:{kind:'registered',sub:'member'}};
+          if(which==='focus'){
+            desktop.active=3;recordReviewVisibility(desktop,terminal);
+            desktop.active=1;recordReviewVisibility(desktop,terminal);
+          }
+          gate.release();gate=null;
+          check((await task).error&&!link()&&calls===1&&red.text==='X'&&!blue.text);
+        }""",case)
+    js("life.abort();check(!api.choices().length&&!api.catalog().length)")
+    assert not errors,errors
+    print('PASS Stop, overlap, typing, same-name replacement, focus away and back, thread, cancellation and sign-in changes')
+    browser.close()

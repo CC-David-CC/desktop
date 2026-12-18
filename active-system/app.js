@@ -1635,7 +1635,14 @@ class Desktop {
   }
   focusWindowInPlace(w,win){
     if(this.active===w.id)return;
+    const prior=this.active;
     this.active=w.id;
+    // This fast path does not call render(). Retire the prior terminal
+    // visibility even if focus comes straight back in the same tick.
+    if(typeof recordReviewVisibility==='function'){
+      for(const target of this.windows)
+        if(target.app==='qcodex'&&(target.id===prior||target===w))recordReviewVisibility(this,target);
+    }
     this.root.querySelectorAll('.window.focused').forEach(n=>n.classList.remove('focused'));
     win.classList.add('focused');
     this.root.querySelectorAll('.task').forEach(n=>{
