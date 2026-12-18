@@ -27,10 +27,10 @@ const desktop={active:1,current:0,root:document.body,windows:[terminal],
   launch(app){launches.push(app);const w={id:100+launches.length,app,workspace:0};this.windows.push(w);return w;},
   accountFileLocation(){return null;},openAccountFile(){throw Error('unexpected launch')}};
 recordReviewVisibility(desktop,terminal);
-let sha='a'.repeat(64),calls=0;
-const host={w:terminal,signal,desktop,session:()=>currentSession,ui:{confirm:confirmDesktop},
+let sha='a'.repeat(64),calls=0,dialogs=0,versions=0;
+const host={w:terminal,signal,desktop,session:()=>currentSession,ui:{confirm(){dialogs++;throw Error('unexpected dialog')}},
   storage:{signedInSubject,accountFileContext:async()=>({owner,valid:()=>true,
-    files:{version:async()=>({sha256:sha})}})}};
+    files:{version:async()=>({sha256:versions++?sha:'b'.repeat(64)})}})}};
 const accountRevision=()=>({});
 let registry,api,red,blue,task,gate;
 const arm=()=>{let release;const promise=new Promise(r=>{release=r});return {release,promise}};
@@ -51,9 +51,17 @@ function editor(id,path,app='wordcraft',account=owner) {
   const scope=registry.scope({windowId:String(id),appId:app,owner:account,guardDocumentResults:true,isOpen:()=>desktop.windows.includes(w)});
   scope.bindDocument(()=>t.life.signal);
   const bridge={resource:()=>t.file,stamp:()=>scope.documentToken()+'-'+t.version,
-    capture:async()=>({key:bridge.stamp(),dirty:false}),
+    capture:async()=>{
+      if(t.capturing){t.capturing.entered=true;await t.capturing.promise;}
+      return {key:bridge.stamp(),stamp:'selection-'+(t.selection||0),dirty:false,
+        documentId:id,resourceId:t.file.path,signal:t.life.signal};
+    },
     review:async()=>{
       if(gate){gate.entered=true;await gate.promise;}
+      if(t.reject){
+        if(t.reject==='stale')t.selection=1;
+        throw Error('private review detail');
+      }
       return {path:t.file.path,dirty:false,review:{details:'Insert one word',rows:[],mutation:true}};
     },onInput:(handler,signal)=>t.input.addEventListener('change',handler,{signal})};
   attachCraftHost(control,currentSession);
@@ -69,6 +77,7 @@ function editor(id,path,app='wordcraft',account=owner) {
     const grant=control.claimCraftReview(signal,'insert-text',args);
     check(grant&&await grant.verified());
     grant.check();
+    if(t.uncertain)throw Error('editor did not confirm');
     t.text+=args.text;t.version++;calls++;
     grant.finish(bridge.stamp(),await bridge.capture());
     return {status:'inserted'};
@@ -107,13 +116,23 @@ with sync_playwright() as pw:
     page.add_script_tag(content=fixture)
     js=page.evaluate
     js("boot()")
+    assert js("""()=>new Promise(resolve=>{
+      const type='codi-guest-files-changed', seen=[];
+      const observe=event=>{
+        seen.push(event.detail?.reason||'change');
+        if(seen.length===2){window.removeEventListener(type,observe);resolve(seen);}
+      };
+      window.addEventListener(type,observe);
+      guestFiles.changed();
+      setTimeout(()=>resolve(seen),5000);
+    })""")==['change','poll']
+    print('PASS a desktop poll and a Files write are distinguishable')
     modal=page.locator('dialog[open]')
-    allow=modal.get_by_role('button',name='Allow live editing')
     def enable():
         page.get_by_role('button',name='Enable',exact=True).click()
     def share(number="2"):
-        js("id=>run(()=>api.share(id,signal))",number)
-        allow.click()
+        js("id=>{api.choices();run(()=>api.share(id,signal))}",number)
+        expect(modal).to_have_count(0)
         result=js("task")
         assert result['value']['window']==number
         return result['value']['link']
@@ -123,27 +142,41 @@ with sync_playwright() as pw:
         '/workspace/file.txt','/workspace/a\\u202eb.pdf','/workspace/Documents/Space .docx/..'])
         await rejected(()=>api.open(name,signal));
       for(const id of ['4','5','999'])await rejected(()=>api.share(id,signal));
-      run(()=>api.open('Files',signal));
+      unavailable.add('files');
+      await rejected(()=>api.open('Files',signal));
+      check(launches.length===0);
+      unavailable.clear();
+      check((await api.open('Files',signal)).editor===false);
+      await rejected(()=>api.open('/workspace/Documents/file.docx',signal));
+      check(versions===2&&launches.join(' ')==='files');
+      api.choices();
+      red.file={path:'Documents/New.docx'};
+      api.choices(true);
+      await rejected(()=>api.share('2',signal));
+      red.file={path:red.file.path};
+      await rejected(()=>api.share('2',signal,true));
+      api.choices();
+      red.version++;
+      await rejected(()=>api.share('2',signal));
+      api.choices();
+      red.capturing=arm();
+      run(()=>api.share('2',signal));
     }""")
-    modal.get_by_role('button',name='Open').evaluate('b=>b.click()')
-    expect(modal).to_be_visible()
-    js("unavailable.add('files');true")
-    modal.get_by_role('button',name='Open').click()
-    assert 'error' in js("task") and js("launches.length")==0
-    js("unavailable.clear();run(()=>api.open('Files',signal))")
-    modal.get_by_role('button',name='Open').click()
-    assert js("task")['value']['editor'] is False
-    js("run(()=>api.open('/workspace/Documents/file.docx',signal))")
-    expect(modal).to_contain_text('Documents/file.docx')
-    js("sha='b'.repeat(64)")
-    modal.get_by_role('button',name='Open').click()
-    assert 'error' in js("task") and js("launches")==['files']
-    js("run(()=>api.share('2',signal))")
-    expect(modal).to_contain_text('Red.docx')
-    js("red.file={path:'Documents/New.docx'}")
-    allow.click()
-    assert 'error' in js("task") and not js('link()')
-    print('PASS filtered menu, trusted launch, availability, saved version and approval target')
+    page.wait_for_function("()=>red.capturing.entered")
+    js("""async()=>{
+      red.file={path:red.file.path};
+      red.capturing.release();
+      red.capturing=null;
+      check((await task).error&&!link()&&!dialogs);
+      api.choices(true);
+      const active=await api.share('2',signal,true);
+      await rejected(()=>api.release('wrong'));
+      check(active.link===link());
+      api.release(active.link);
+      check(!api.state().paused&&!link()&&!craftOwners.has(red.w));
+      await rejected(()=>api.share('3',signal));
+    }""")
+    print('PASS automatic launch, version, exact listed or picked editor, release and same-name replacement')
 
     previous=share()
     js("""async()=>{
@@ -152,6 +185,12 @@ with sync_playwright() as pw:
       await rejected(()=>api.run(link(),'private',{},signal));
       await rejected(()=>api.run(link(),'notebook-run',{},signal));
       await rejected(()=>api.share('3',signal));
+      const original=link();
+      red.reject=true;
+      const error=await action().then(()=>'',e=>e.message);
+      check(error.includes('No edit was made')&&error.includes('move-cursor')&&!error.includes('private'));
+      check(!api.state().paused&&link()===original&&calls===0&&!red.text);
+      red.reject=false;
       await action();
       check(red.text==='X'&&!blue.text&&calls===1);
       api.stop();
@@ -186,6 +225,17 @@ with sync_playwright() as pw:
       api.stop();
     }""",drawing)
     print('PASS CADCraft permissions, exact drawing window, old link, unrelated commands refused')
+    for case in ('stale','uncertain'):
+        enable()
+        share()
+        js("""async which=>{
+          red.reject=which==='stale'?'stale':false;
+          red.uncertain=which==='uncertain';
+          await rejected(()=>action());
+          check(!link()&&api.state().paused&&calls===1&&red.text==='X');
+          red.reject=red.uncertain=false;
+        }""",case)
+    print('PASS unchanged review rejection can recover, changed selection and uncertain execution pause')
     for case in ('stop','input','replace','focus','message','cancel','session'):
         enable()
         share()
@@ -207,6 +257,8 @@ with sync_playwright() as pw:
           check((await task).error&&!link()&&calls===1&&red.text==='X'&&!blue.text);
         }""",case)
     js("life.abort();check(!api.choices().length&&!api.catalog().length)")
+    expect(modal).to_have_count(0)
+    assert js('dialogs')==0
     assert not errors,errors
     print('PASS Stop, overlap, typing, same-name replacement, focus away and back, thread, cancellation and sign-in changes')
     browser.close()

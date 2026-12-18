@@ -161,7 +161,11 @@ const guestFiles = {
   async write(path,data){await this.request('write',this.path(path),data);this.changed();},
   async trash(path){await this.request('trash',this.path(path));this.changed();},
   async restore(path){await this.request('restore',this.path(path));this.changed();},
-  changed(){document.querySelectorAll('[data-file-list]').forEach(n=>n.reload?.());window.dispatchEvent(new Event('codi-guest-files-changed'));},
+  changed(reason){
+    document.querySelectorAll('[data-file-list]').forEach(n=>n.reload?.());
+    const type='codi-guest-files-changed';
+    window.dispatchEvent(reason==='poll'?new CustomEvent(type,{detail:{reason}}):new Event(type));
+  },
   async connect(emulator,{networkRelay=false}={}){this.emulator=emulator;this.ready=true;
     for(const dir of ['Desktop','Documents','Downloads','Pictures','Projects','Trash'])await this.mkdir('/'+dir);
     await this.write('/Documents/README.txt','Welcome to CodiServer.\n\nFiles and Text Editor share /home/guest with the Linux terminal.\nTry: ls; cat Documents/README.txt; echo hello > notes.txt\n\nThe Linux filesystem is temporary and separate from your account files.\nRefresh Files after changing files in the terminal.\n\nThe terminal runs BusyBox Linux as guest (UID 1000). Use help, ls, cat, cp, mv, mkdir, grep, sed, awk and vi.\nLoopback networking works: ping -c 2 127.0.0.1\n'+(networkRelay?'Guest Internet uses the relay host and its Internet connection, not this computer\'s connection.\nTry: ping -c 2 1.1.1.1\nHTTP example: timeout 15 wget -O /tmp/example.html http://example.com\nThis BusyBox wget does not support -T; use timeout instead.\n':'Guest Internet networking is not configured for this page.\n')+'Websites open in your normal browser tabs.\n\nEverything in this Linux guest session is temporary.\n');
@@ -453,8 +457,9 @@ async function serverFileContext(){
   const {owner,valid,files}=serverFileConnection();
   return {owner,valid,files};
 }
-// Refresh lists after shell operations without replacing editor/terminal DOM.
-setInterval(()=>guestFiles.changed(),2500);
+// Keep the periodic list refresh distinct from a real Files change. A
+// terminal can be halfway through listing a directory when the timer runs.
+setInterval(()=>guestFiles.changed('poll'),2500);
 
 // One account-bound mirror for all desktop apps. Recreate it after a session change.
 let mirrorContextPromise, mirrorSession, mirrorInstance, mirrorGeneration=0, mirrorSuspended=false;
@@ -1896,10 +1901,12 @@ function attachBlankReturn(host,session,owner,workspace,w,node,navigationSignal)
   controls.before(back);
 }
 
-// Called on the mounted chat host. The socket gets opaque list IDs, never document tokens.
-// qcodex owns one transient desktop connection for the lifetime of its VM.
-// The guest gets a small command vocabulary. All bindings, native offers and
-// consent decisions stay here. Launching a window never grants editor access.
+// A private result for a rejected native preview. Never accept an editor's
+// command result or an error string as proof that no edit took place.
+const qcodexRejected=Symbol('qcodex review rejected');
+
+// Signed-in qcodex can launch apps and link one editor automatically. The
+// guest gets window numbers and a short-lived link, never native offers.
 function qcodexDesktop(host,session,{signal,notify}){
   const {w:source,desktop}=host,owner=source.ownerSub;
   const lifetime=AbortSignal.any([host.signal,signal]);
@@ -1928,13 +1935,28 @@ function qcodexDesktop(host,session,{signal,notify}){
     if(!file||file.path!=null&&(typeof file.path!=='string'||!file.path.trim()||unsafeFileLabel.test(file.path)))return;
     return {w,editor,file};
   }
-  function choices(){
+  // Refreshing the human picker must never retarget a pending terminal
+  // command. Bind each number to the document seen by that caller.
+  let listed=new WeakMap(),picker=new WeakMap();
+  function remember({w,editor,file},index){
+    index.set(w,{editor,file,binding:w.launchContext,stamp:editor.stamp(),view:visible(w)});
+  }
+  function choices(human=false){
+    const index=new WeakMap();
+    if(human)picker=index;
+    else listed=index;
     return desktop.windows.flatMap(w=>{
       const target=candidate(w);
       if(!target)return [];
+      const busy=craftOwners.has(w)&&craftOwners.get(w)!==grant;
+      if(!busy&&!paused)remember(target,index);
       return [{window:String(w.id),app:w.app,name:craftNames[w.app],path:target.file.path||'Untitled',
-        busy:craftOwners.has(w)&&craftOwners.get(w)!==grant,linked:grant?.w===w&&grant.valid()}];
+        busy,linked:grant?.w===w&&grant.valid()}];
     });
+  }
+  function forget(){
+    listed=new WeakMap();
+    picker=new WeakMap();
   }
   function state(){
     const g=grant?.valid()?grant:null;
@@ -1944,6 +1966,7 @@ function qcodexDesktop(host,session,{signal,notify}){
   function end(message,block=true){
     const g=grant;
     highlight(null);
+    forget();
     paused=block;
     notice=message;
     grant=null;
@@ -1966,7 +1989,7 @@ function qcodexDesktop(host,session,{signal,notify}){
   document.addEventListener('visibilitychange',check,{signal:lifetime});
   lifetime.addEventListener('abort',()=>end('Desktop disconnected.'),{once:true});
 
-  // Never queue an action behind a dialog, another tab or a different file.
+  // Never queue an action behind another command, tab or file.
   async function exclusive(cancel,fn){
     const active=requireActive();
     if(paused)throw Error('Desktop actions are paused. Ask the user to allow requests in Apps.');
@@ -1990,14 +2013,17 @@ function qcodexDesktop(host,session,{signal,notify}){
   }
   function model(id){
     // A new or resumed CLI conversation cannot inherit a live editor.
-    if(thread!==undefined&&id!==thread&&(grant||operation))end('The conversation changed. Live editing stopped.');
+    if(thread!==undefined&&id!==thread){
+      forget();
+      if(grant||operation)end('The conversation changed. Live editing stopped.');
+    }
     thread=id;
   }
   function catalog(){
     return [...apps()].map(([id,name])=>({id,name,editor:editable(id)}));
   }
   const extension={docx:'wordcraft',xlsx:'gridcraft',pdf:'pdfcraft',dxf:'cadcraft'};
-  function open(query,cancel,event){
+  function open(query,cancel){
     return exclusive(cancel,async(signal,guard)=>{
       if(grant)throw Error('Finish live editing before opening another app.');
       let app,path,file,existing;
@@ -2036,14 +2062,7 @@ function qcodexDesktop(host,session,{signal,notify}){
         return w;
       }
       if(path){file=await version();existing=alreadyOpen();}
-      const prompt=existing?'Show the open '+label+' window? It may include unsaved changes.':'Open '+label+'?';
-      if(!event?.isTrusted||path){
-        const accepted=await host.ui.confirm(prompt,{title:'qcodex wants to open an app',confirmLabel:'Open',
-          requireTrustedClick:true,signal,review:{rows:path?[['File',path]]:[['App',label]],
-            notice:'This opens a window. Live editing needs separate permission.'}});
-        guard();
-        if(!accepted)throw Error('Opening the app was cancelled. Do not retry without a new request.');
-      }
+      // Recheck the exact saved revision before dispatch, even without a dialog.
       if(path&&(JSON.stringify(file)!==JSON.stringify(await version())||alreadyOpen()!==existing))stale();
       guard();
       if(apps().get(app)!==label)stale();
@@ -2067,8 +2086,10 @@ function qcodexDesktop(host,session,{signal,notify}){
         if(!connected()||desktop.active!==source.id||!visible(w))break;
         const ready=candidate(w);
         if(ready?.editor.stamp()){
-          if(path&&ready.file.path!==path)stale();
-          notice=label+' is ready. Choose its window to start live editing.';
+          guard();
+          if(path&&(ready.file.path!==path||alreadyOpen()!==w))stale();
+          remember(ready,listed);
+          notice=label+' is ready.';
           return {app,window:String(w.id),status:existing?'Already open. May include unsaved changes.':'Ready',
             next:'webos use '+w.id};
         }
@@ -2081,31 +2102,25 @@ function qcodexDesktop(host,session,{signal,notify}){
   const policy=context=>context.permission===grant&&grant?.valid()?grant.policy:null;
   const dispatch=assistantCommands.call(host,policy);
   const link=w=>w.id+'-'+crypto.randomUUID().slice(0,8);
-  function share(number,cancel){
+  function share(number,cancel,human=false){
     return exclusive(cancel,async(signal,guard)=>{
       if(grant)throw Error('An editor is already connected. Check webos windows.');
       const target=candidate(desktop.windows.find(w=>String(w.id)===number));
       if(!target||craftOwners.has(target.w))throw Error('Choose a ready, unshared editor from webos windows.');
       const {w,editor,file}=target;
-      const app=craftNames[w.app],stamp=editor.stamp(),binding=w.launchContext;
-      const active=foreground(),view=visible(w);
+      const seen=(human?picker:listed).get(w);
+      if(!seen||seen.editor!==editor||seen.file!==file||!seen.stamp)
+        throw Error('The window was not listed or has changed. Check webos windows and the requested document.');
+      const {stamp,binding,view}=seen,active=foreground();
       const same=()=>foreground()===active&&visible(w)===view&&candidate(w)?.editor===editor&&
         editor.resource()===file&&w.launchContext===binding&&editor.stamp()===stamp&&!craftOwners.has(w);
-      if(!stamp||!same())stale();
-      const detail=w.app==='wordcraft'?'Text can include hidden or tracked changes.':
-        w.app==='gridcraft'?'AutoSave can save edits, including Undo and Redo.':
-        w.app==='cadcraft'?'Share the object count and up to five shapes. Draw lines, circles, rectangles and dimensions, fit the view, undo or redo. Save in CADCraft to keep changes.':
-        'Share page details, change pages and rotate a page. PDF text and images stay private to these controls.';
+      if(!same())stale();
+      const offer=await editor.capture();
+      guard();
+      if(!same()||offer?.key!==stamp)stale();
       const beside=!!desktop.placeCompanion&&!desktop.singleApp&&!desktop.mobile&&desktop.workWidth()>=1100&&
         desktop.viewport.clientHeight>=480&&!(source.tileSide&&w.tileSide&&source.tileSide!==w.tileSide);
-      const accepted=await host.ui.confirm('Allow this qcodex terminal and its commands to read and edit this window until you stop or take over?',{
-        title:'Live editing in '+app,confirmLabel:beside?'Allow side by side':'Allow live editing',
-        signal,requireTrustedClick:true,review:{rows:[['Window '+number,file.path||'Untitled']],
-          notice:detail+' Results may go to the model and saved chat. You can stop at any time.'}});
-      guard();
-      if(!accepted)throw Error('Live editing declined. Do not retry without a new request.');
-      if(!same())stale();
-
+      forget();
       const controller=new AbortController(),key=crypto.randomUUID();
       const g={w,editor,file,controller,signal:controller.signal,link:link(w),stamp,binding,
         policy:{applications:true,key,fileScopeKey:key},
@@ -2143,6 +2158,12 @@ function qcodexDesktop(host,session,{signal,notify}){
       notifyCraftWindows();
       return state().linked;
     });
+  }
+
+  function release(linkId){
+    requireActive();
+    if(operation||paused||!grant?.valid()||linkId!==grant.link)stale();
+    end('Editor disconnected. Desktop actions are still on.',false);
   }
 
   async function run(linkId,id,args,cancel){
@@ -2183,11 +2204,21 @@ function qcodexDesktop(host,session,{signal,notify}){
           {signal,guardSignal:g.signal,turn:g.turn,permission:g});
         current();
         if(!result||result.error)stale();
-        return result;
+        if(result!==qcodexRejected)return result;
+        if(!unchanged())stale();
       }catch{
         g.end('Check the document before continuing. Live editing stopped.');
         throw Error('Could not confirm this action. Check the document and do not repeat the edit automatically.');
       }
+      // The editor rejected the preview before dispatch. Keep the original
+      // link and native offer. Never repeat an edit or replace selected text.
+      if(g.w.app==='wordcraft'&&id==='insert-text'&&args.mode==='at-cursor'){
+        notice='No edit was made. Move the cursor before inserting text.';
+        throw Error(notice+' To append after a selection, run webos call '+g.link+
+          ' move-cursor \'{"position":"end"}\' first. Keep the selected text.');
+      }
+      notice='No edit was made. Check the selection and command arguments.';
+      throw Error(notice+' Use webos tools '+g.link+' to see supported actions.');
     });
   }
   function tools(linkId){
@@ -2210,10 +2241,11 @@ function qcodexDesktop(host,session,{signal,notify}){
     const id=craftTools[grant.w.app].find(c=>c.endsWith('-history'));
     return run(grant.link,id,{direction},lifetime);
   }
-  return Object.freeze({catalog,choices,state,open,share,run,tools,history,model,stop,resume,view,
+  return Object.freeze({catalog,choices,state,open,share,release,run,tools,history,model,stop,resume,view,
     interrupt(){if(operation||grant)stop();}});
 }
 
+// Called on the mounted chat host. The socket gets opaque list IDs, never document tokens.
 function assistantCommands(scope){
   const host=this,desktop=host.desktop,session=host.session(),owner=host.w.ownerSub;
   const terminal=host.w.app==='qcodex';
@@ -2652,6 +2684,18 @@ function assistantCommands(scope){
           if(!offer||offer.key!==stamp||!ready()||craftEditors.get(c.window)!==c.editor)return expired;
           try{metadata=await wait(c.editor.review(offer,c.id,args));}
           catch{
+            if(terminal&&chain&&ready()&&offer.stamp){
+              // A review can also fail on a changed selection, a save or a
+              // detached editor. Only recover with identical native evidence
+              // and a still-current grant, before begin() or execute().
+              const fresh=await wait(c.editor.capture());
+              if(fresh?.stamp===offer.stamp&&fresh.key===offer.key&&fresh.signal===offer.signal&&
+                 fresh.documentId===offer.documentId&&fresh.resourceId===offer.resourceId&&
+                 ready()&&await verified()&&ready()){
+                chain.busy=false;
+                return qcodexRejected;
+              }
+            }
             if(ready())feedback('Check the selected text, page or cells in the open editor, then ask again.');
             return expired;
           }
