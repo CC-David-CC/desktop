@@ -882,6 +882,79 @@ class Desktop {
     return apps.length?[{name:'YOUR APP HERE',icon:'prototype-canvas',children:apps.map(entry=>({name:entry.name,icon:entry.icon,action:()=>this.launch(entry.id)}))},...menu]:menu;
   }
   appAvailable(id){return enabledApp(id);}
+  // The browser delivers typing to an editor frame, not its parent window.
+  // Remember only the input in that mounted window. Never move an editor
+  // selection, transfer a command or steal focus on a background event.
+  trackWorkspaceInput(w,win){
+    if(!['qcodex','wordcraft','gridcraft','pdfcraft','cadcraft'].includes(w.app))return;
+    const visible=()=>win.isConnected&&!win.hidden&&!win.inert&&!w.minimized&&!w.rolled&&
+      this.current===w.workspace&&this.windows.includes(w)&&accountWindow(w)&&
+      !document.hidden&&!document.querySelector('dialog[open]');
+    if(w.app==='qcodex'){
+      win.addEventListener('focusin',event=>{
+        if(event.isTrusted&&visible())win.workspaceInput=event.target;
+      });
+      return;
+    }
+    win.addEventListener('load',event=>{
+      const frame=event.target;
+      if(!(frame instanceof HTMLIFrameElement)||!win.contains(frame))return;
+      const doc=frame.contentDocument;
+      if(!doc)return;
+      const current=()=>visible()&&win.contains(frame)&&frame.contentDocument===doc;
+      doc.addEventListener('pointerdown',event=>{
+        if(!event.isTrusted||!current())return;
+        this.focusWindowInPlace(w,win);
+        win.workspaceInput=frame;
+      },true);
+      doc.addEventListener('focusin',event=>{
+        if(!event.isTrusted||!current()||document.activeElement!==frame)return;
+        win.workspaceInput=frame;
+        if(this.active===w.id)win.workspaceField=event.target;
+      },true);
+    },true);
+  }
+  restoreWorkspaceInput(){
+    if(this.active==null||document.hidden||document.querySelector('dialog[open]')||
+       matchMedia('(pointer: coarse)').matches||document.activeElement!==document.body)return;
+    const win=this.root.querySelector('.window.focused[data-window="'+this.active+'"]');
+    const node=win?.workspaceInput;
+    if(!node||!win.contains(node)||win.hidden||win.inert||win.classList.contains('rolled')||
+       !node.getClientRects().length||node.closest('[hidden],[inert]'))return;
+    if(node instanceof HTMLIFrameElement){
+      const field=win.workspaceField;
+      if(!node.contentDocument||node.contentDocument.querySelector('dialog[open]'))return;
+      // WordCraft's native focus operation restores the document caret.
+      // Focusing only the browser input leaves egui swallowing text.
+      if(win.dataset.appId==='wordcraft'&&field?.isConnected&&field.ownerDocument===node.contentDocument&&
+          field.matches('input[type=text]')&&win.appView?.focus){
+        // Let the previously hidden native surface render before restoring
+        // the caret. Cancel on a real user move, reload or replacement.
+        const view=win.appView,doc=node.contentDocument,binding=this.windows.find(w=>w.id===this.active)?.launchContext;
+        const turn=Symbol();
+        win.caretReturn=turn;
+        node.focus({preventScroll:true});
+        const cancel=()=>{win.caretReturn=null;};
+        const guard=new AbortController();
+        const opts={capture:true,signal:guard.signal};
+        doc.addEventListener('pointerdown',cancel,opts);
+        document.addEventListener('pointerdown',cancel,opts);
+        requestAnimationFrame(()=>requestAnimationFrame(()=>{
+          guard.abort();
+          if(win.caretReturn!==turn||String(this.active)!==win.dataset.window||!win.isConnected||
+             win.hidden||win.inert||win.appView!==view||document.hidden||document.activeElement!==node||
+             node.contentDocument!==doc||document.querySelector('dialog[open]')||doc.querySelector('dialog[open]')||
+             this.windows.find(w=>w.id===this.active)?.launchContext!==binding)return;
+          view.focus();
+        }));
+        return;
+      }
+      if(field?.isConnected&&field.ownerDocument===node.contentDocument&&
+          field.matches('canvas,input[type=text],textarea,[contenteditable=true]')&&!field.disabled){
+        field.focus({preventScroll:true});
+      }else node.focus({preventScroll:true});
+    }else if(!node.disabled)node.focus({preventScroll:true});
+  }
   switchWorkspace(index){
     this.closePopups();this.workspaceFocus??=new Map();
     if(this.active!==null)this.workspaceFocus.set(this.current,this.active);
@@ -889,6 +962,7 @@ class Desktop {
     const windows=this.windows.filter(w=>w.workspace===index&&!w.minimized&&accountWindow(w));
     this.active=windows.find(w=>w.id===this.workspaceFocus.get(index))?.id??windows[0]?.id??null;
     this.render();
+    this.restoreWorkspaceInput();
   }
   renderPanel() {
     const c=this.config,p=make('div','panel');
@@ -1706,6 +1780,7 @@ class Desktop {
     const win=make('section','window'+(this.active===w.id?' focused':'')+(w.rolled?' rolled':''));
     win.dataset.window=w.id;win.dataset.appId=w.app;win.setAttribute('aria-label',displayedWindowTitle(w));win.style.left=w.x+'px';win.style.top=w.y+'px';
     win.style.width=w.w+'px';win.style.height=(w.rolled?this.config.titleHeight+reference.frameBorderBottom:w.h)+'px';
+    this.trackWorkspaceInput(w,win);
     win.addEventListener('pointerdown',()=>this.focusWindowInPlace(w,win));
     const caption=make('div','window-caption');caption.append(appIcon(w.app),make('span','caption-text',displayedWindowTitle(w)));
     const controls=make('div','window-controls');

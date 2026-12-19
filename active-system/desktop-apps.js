@@ -1973,6 +1973,67 @@ function qcodexDesktop(host,session,{signal,notify}){
         busy,linked:grant?.w===w&&grant.valid()}];
     });
   }
+  // List window capabilities without exposing an unlinked title, file or
+  // command token to the guest. A directory refresh is not a writer grant.
+  const offers=new WeakMap();
+  function directory(human=false){
+    if(!connected())return [];
+    const menu=apps(),commands=new Map(),index=new WeakMap(),rows=[];
+    try{
+      for(const c of window.codiDesktopCommands?.list()||[]){
+        if(!c.documentToken||!reviewCraft(c))continue;
+        const key=c.appId+'/'+c.windowId;
+        if(!commands.has(key))commands.set(key,new Set());
+        commands.get(key).add(c.id);
+      }
+    }catch{commands.clear();}
+    const linked=grant?.valid()?grant:null;
+    for(const w of desktop.windows){
+      if(w===source||w.ownerSub&&w.ownerSub!==owner||typeof accountWindow==='function'&&!accountWindow(w))continue;
+      const local=w.workspace===source.workspace;
+      if(!human&&!local)continue;
+      const app=menu.has(w.app)||editable(w.app)||w.app==='qcodex'?w.app:'other';
+      const row={window:String(w.id),app,workspace:w.workspace+1,access:'none',
+        linked:linked?.w===w,busy:false,minimized:!!w.minimized,rolled:!!w.rolled};
+      const ids=commands.get(w.app+'/'+w.id);
+      let target,stamp;
+      // A closing or still-mounting adapter must not hide other windows.
+      try{target=candidate(w);stamp=target?.editor.stamp();}catch{target=null;}
+      if(human){
+        row.name=craftNames[w.app]||menu.get(w.app)||w.app;
+        row.path=target?.file.path||(typeof displayedWindowTitle==='function'&&displayedWindowTitle(w))||w.title||row.name;
+      }
+      if(!local)row.reason='Other workspace';
+      else if(!editable(w.app))row.reason='No editor controls';
+      else if(!target||!stamp||!ids?.size)row.reason='Editor not ready';
+      else if(craftOwners.has(w)&&!row.linked){row.busy=true;row.reason='In use elsewhere';}
+      else if(linked&&!row.linked)row.reason='Another editor linked';
+      else{
+        const read=ids.has(craftTools[w.app][0]);
+        const write=[...ids].some(id=>['insert-text','format-selection','grid-set-cell','grid-set-cells',
+          'grid-format-cells','pdf-rotate-page','cad-line','cad-rectangle','cad-circle','cad-dimension'].includes(id));
+        row.access=write?(read?'read-write':'write'):read?'read':'none';
+        if(row.access==='none')row.reason='No document tools';
+        else{
+          index.set(w,{editor:target.editor,file:target.file,binding:w.launchContext,stamp,workspace:source.workspace});
+          if(human){
+            // The click still has to match the exact listing that was painted.
+            const offer=index.get(w);
+            row.use=cancel=>share(row.window,cancel,true,offer);
+            offers.set(row,offer);
+            row.same=last=>{
+              const prior=offers.get(last);
+              return prior?.editor===offer.editor&&prior.file===offer.file&&prior.binding===offer.binding&&
+                prior.stamp===offer.stamp&&prior.workspace===offer.workspace;
+            };
+          }
+        }
+      }
+      rows.push(row);
+    }
+    if(!human)listed=index;
+    return rows;
+  }
   function forget(){
     listed=new WeakMap();
     picker=new WeakMap();
@@ -2039,7 +2100,7 @@ function qcodexDesktop(host,session,{signal,notify}){
     const word=query.trim().toLowerCase()==='wordcraft'||query.startsWith('/workspace/')&&/\.docx$/i.test(query);
     const inPlace=()=>home(workspace);
     return exclusive(cancel,async(signal,guard)=>{
-      if(grant)throw Error('Finish live editing before opening another app.');
+      if(grant)throw Error('Already linked to window '+grant.w.id+'. Check webos windows. Only the user can close that link with ×.');
       let app,path,file,existing;
       const menu=apps();
       if(query.startsWith('/workspace/')){
@@ -2120,20 +2181,21 @@ function qcodexDesktop(host,session,{signal,notify}){
   const policy=context=>context.permission===grant&&grant?.valid()?grant.policy:null;
   const dispatch=assistantCommands.call(host,policy);
   const link=w=>w.id+'-'+crypto.randomUUID().slice(0,8);
-  function share(number,cancel,human=false){
+  function share(number,cancel,human=false,entry){
     const workspace=source.workspace;
     const chosen=desktop.windows.find(w=>String(w.id)===number);
     const shared=together(chosen,workspace);
     return exclusive(cancel,async(signal,guard)=>{
+      if(grant?.valid()&&String(grant.w.id)===number&&(!entry||entry.file===grant.file))return state().linked;
       if(grant)throw Error('An editor is already connected. Check webos windows.');
       const target=candidate(desktop.windows.find(w=>String(w.id)===number));
       if(!target||craftOwners.has(target.w))throw Error('Choose a ready, unshared editor from webos windows.');
       const {w,editor,file}=target;
-      const seen=(human?picker:listed).get(w);
+      const seen=human&&entry?entry:(human?picker:listed).get(w);
       if(!seen||seen.editor!==editor||seen.file!==file||seen.workspace!==workspace||!seen.stamp)
         throw Error('The window was not listed or has changed. Check webos windows and the requested document.');
       const {binding}=seen,active=foreground();
-      const stamp=shared?editor.stamp():seen.stamp;
+      const stamp=shared&&!entry?editor.stamp():seen.stamp;
       const paired=()=>home(workspace)&&here(w,workspace);
       const same=()=>paired()&&
         candidate(w)?.editor===editor&&editor.resource()===file&&w.launchContext===binding&&
@@ -2373,7 +2435,7 @@ function qcodexDesktop(host,session,{signal,notify}){
     const id=craftTools[grant.w.app].find(c=>c.endsWith('-history'));
     return run(grant.link,id,{direction},lifetime);
   }
-  return Object.freeze({catalog,choices,state,open,share,release,run,tools,history,model,stop,view});
+  return Object.freeze({catalog,choices,directory,state,open,share,release,run,tools,history,model,stop,view});
 }
 
 // Called on the mounted chat host. The socket gets opaque list IDs, never document tokens.

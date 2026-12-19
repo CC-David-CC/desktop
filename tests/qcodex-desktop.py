@@ -199,6 +199,48 @@ with sync_playwright() as pw:
       await rejected(()=>api.share('3',signal));
     }""")
     print('PASS automatic launch, version, exact listed or picked editor, release and same-name replacement')
+    js("""async()=>{
+      const oldInput=red.file;
+      const readOnly=editor(81,'Read.pdf','pdfcraft');
+      const reader=registry.scope({windowId:'81',appId:'pdfcraft',owner,guardDocumentResults:true,isOpen:()=>true});
+      reader.bindDocument(()=>readOnly.life.signal);
+      reader.register({id:'pdf-inspect-pages',description:'Inspect pages'},()=>({}));
+      const extra=editor(82,'Elsewhere.xlsx','gridcraft');
+      extra.w.workspace=1;
+      const disabled=editor(83,'Unmounted.docx');
+      disabled.dispose();
+      const peek=(id,rows=api.directory(true))=>rows.find(row=>row.window===String(id));
+      const menu=api.directory(true);
+      check(!peek(4,menu)&&!peek(1,menu),'self and other owner');
+      check(peek(81,menu).access==='read','read-only page tools');
+      check(peek(82,menu).access==='none'&&!peek(82,menu).use,'other workspace');
+      check(peek(83,menu).access==='none','unmounted');
+      check(peek(5,menu).access==='none','program controls excluded');
+      const rows=api.directory();
+      check(!peek(82,rows)&&!JSON.stringify(rows).includes('docx'),'no other workspace or path in guest');
+      check(peek(2,menu).access==='write','only insert registered');
+      const old=peek(2,menu);
+      red.file={path:red.file.path};
+      check(!peek(2).same(old),'same-name replacement');
+      await rejected(()=>old.use(signal));
+      await rejected(()=>api.share('2',signal));
+      const fresh=peek(2);
+      check(peek(2).same(fresh));
+      await fresh.use(signal);
+      check(peek(2).linked&&peek(3).reason==='Another editor linked'&&!peek(3).use);
+      const before=link();
+      check((await api.share('2',signal)).link===before);
+      red.w.minimized=true;
+      check(peek(2).minimized&&peek(2).linked);
+      red.w.minimized=false;
+      api.release(link());
+      red.file=oldInput;
+      desktop.windows=desktop.windows.filter(w=>![81,82,83].includes(w.id));
+      for(const item of [readOnly,extra,disabled])item.node.remove();
+      check(!peek(81)&&!peek(82)&&!peek(83)&&!link());
+    }""")
+    print('PASS windows, access, other workspace and owner, minimization, stale listing and close')
+
 
     previous=share()
     js("""async()=>{
