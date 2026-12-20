@@ -351,7 +351,10 @@ with sync_playwright() as pw:
       const a=add(120),b=add(121);
       const ask=(place='Portland, ME',window='120')=>api.weather(place,window,signal);
       await rejected(()=>api.weather('Portland',undefined,signal));
-      for(const invalid of ['34.70, -85.3','123','Rio\\nOslo','/workspace/Files','São,,US','x'.repeat(121)])
+      for(const valid of ['Rome, 07, IT','Moscow, 48, RU','Tokyo, 40, JP','Paris, 11, FR',
+        'London, 08, CA (2)','Athens, ESYE31, GR','Auckland, E7, NZ'])check(weatherName(valid));
+      for(const invalid of ['Rome, 07','Rome, 41, 12','Rome, 41.3, IT','Rome, +17, IT','Rome, -17, IT',
+        'Rome, 123456789, IT','Rome, 1, 2, IT','41.9028, 12.4964, IT','34.70, -85.3','123','Rio\\nOslo','/workspace/Files','São,,US','x'.repeat(121)])
         await rejected(()=>ask(invalid));
       await rejected(()=>ask('Rome','40'));
       await rejected(()=>api.share('120',signal));

@@ -1923,9 +1923,12 @@ function claimWordCompanion(ticket,desktop,source){
 // A forecast can change the displayed city. Only a named place and the public
 // forecast fields cross the terminal boundary, never a window's prior place.
 function weatherName(name){
-  return typeof name==='string'&&name.length<=120&&name.trim().length>=2&&
-    /^\p{L}[\p{L}\p{M} .'’ʼ(),\-‐‑]*(?: \([1-9]\d{0,2}\))?$/u.test(name)&&
-    name.split(',').every(part=>/\p{L}/u.test(part));
+  if(typeof name!=='string'||name.length>120||name.trim().length<2)return false;
+  // GeoNames can return a numeric region, e.g. "Rome, 07, IT". Admit
+  // only one bounded code between a named city and a country code.
+  const label=name.replace(/^([^,]+), *[A-Z0-9]{1,8}, *([A-Z]{2})(?= \([1-9]\d{0,2}\)$|$)/i,'$1, $2');
+  return /^\p{L}[\p{L}\p{M} .'’ʼ(),\-‐‑]*(?: \([1-9]\d{0,2}\))?$/u.test(label)&&
+    label.split(',').every(part=>/\p{L}/u.test(part));
 }
 function terminalForecast(result){
   const unavailable=()=>{throw Error('Weather unavailable. Check the city and Weather window.');};
