@@ -60,7 +60,7 @@ function publicAppHost(desktop,w,id){return {version:2,desktop,w,...(id==='gpu-t
 // Import bytes stay local to a single new window. Reload and layout restore
 // never inherit a pending command or an account source path.
 const photoCopies=new WeakMap();
-// A signed drawing launch can fail before registering its editor. Record
+// An editor launch can fail before registering its writer. Record
 // only lifecycle state and distinguish a manual Retry from the failed mount.
 const studioMounts=new WeakMap();
 function beginStudioMount(w){
@@ -83,7 +83,7 @@ function publicAppContent(id,desktop,w){
   const placeholder=make('div','window-content app-loading','Loading '+w.title+'…');placeholder.dataset.appLoading=id;
   const load=async()=>{
     let instance;
-    const attempt=id==='opencadstudio'?beginStudioMount(w):null;
+    const attempt=id==='opencadstudio'||id==='wordcraft'?beginStudioMount(w):null;
     try{
       const loader=await (publicAppLoader??=import('./assets/desktop/apps.mjs'));
       const session=currentSession;
@@ -156,8 +156,11 @@ function publicAppContent(id,desktop,w){
       if(!placeholder.isConnected||desktop&&!desktop.windows.includes(w)){instance.dispose('View removed during mount');return;}
       if(!(body instanceof HTMLElement)||!body.classList.contains('window-content'))throw Error('Invalid app view');
       placeholder.replaceWith(body);applyScreenKeyboardPolicy(body);
-      if(attempt)Promise.resolve(instance.ready).then(
-        ()=>{attempt.state='ready';},()=>{attempt.state='failed';});
+      if(attempt){
+        if(id==='wordcraft')attempt.signal=instance.signal;
+        Promise.resolve(instance.ready).then(
+          ()=>{attempt.state='ready';},()=>{attempt.state='failed';});
+      }
       if (instance.ready) Promise.resolve(instance.ready).catch(error=>{
         if (!instance.signal?.aborted && body.isConnected && !body.childElementCount &&
             body.textContent.startsWith('Opening ')) body.textContent='Could not open this app. '+error.message;
@@ -170,6 +173,9 @@ function publicAppContent(id,desktop,w){
       instance?.dispose('Mount failed');
       if(!placeholder.isConnected)return;
       placeholder.replaceChildren(make('p','','Could not load this app. '+error.message),textButton('Retry',()=>{placeholder.textContent='Loading…';load();}));
+    }finally{
+      // The placeholder may disappear before the instance can take over.
+      if(id==='wordcraft'&&!attempt.signal)attempt.state='failed';
     }
   };
   load();return placeholder;
@@ -2201,13 +2207,20 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     const active=scope?null:requireActive();
     if(operation)throw Error('Another desktop action is in progress. Wait for its result.');
     const controller=new AbortController();
-    const signal=AbortSignal.any([cancel,lifetime,controller.signal,AbortSignal.timeout(120000)]);
+    let signal=AbortSignal.any([cancel,lifetime,controller.signal,AbortSignal.timeout(120000)]);
     controller.forecast=forecast;
     controller.inScope=scope||(()=>foreground()===active);
     const guard=()=>!signal.aborted&&controller.inScope()||stale();
+    // Only the original WordCraft mount can outlive the action deadline.
+    // File checks before launch and the later share each stay time-limited.
+    const followMount=()=>{
+      guard();
+      signal=AbortSignal.any([cancel,lifetime,controller.signal]);
+      return signal;
+    };
     operation=controller;
     notify();
-    try{guard();return await fn(signal,guard);}
+    try{guard();return await fn(signal,guard,followMount);}
     finally{controller.abort();operation=null;notify();}
   }
   function stop(){
@@ -2568,7 +2581,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       if(!rows[i])documentError();
       const view=views[i];
       if(listedWindow&&view?.w!==listedWindow.w)documentError();
-      if(query.app==='wordcraft'&&view&&!view.stamp&&slowWordcraft.has(view.w)&&here(view.w,workspace))
+      if(query.app==='wordcraft'&&view&&!view.stamp&&failedWordcraft.has(view.w)&&here(view.w,workspace))
         throw Error('This file already has a different or unavailable window. Check the editor first.');
       if(view&&(!view.editor||!view.stamp||craftOwners.has(view.w)))documentError();
       const check=guard=>{guard();if(!ctx.valid()||!active())stale();};
@@ -2591,14 +2604,15 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       next:'Use webos windows for the connected editor. Read the draft before editing.'};
   }
 
-  const slowWordcraft=new WeakSet();
-  const wordcraftWait='WordCraft took too long. When ready, connect the open window from Apps.';
+  const failedWordcraft=new WeakSet();
+  const wordcraftFailure='WordCraft could not finish opening. Check its window before connecting from Apps.';
   const extension={docx:'wordcraft',xlsx:'gridcraft',pptx:'deckcraft',pdf:'pdfcraft',sc:'solidcraft',pcraft:'photocraft',dxf:'cadcraft'};
   function open(query,cancel,proof,metric){
     if(!proof&&usingModel&&documents&&query.startsWith('/workspace/'))return openDocument(query,cancel);
     const workspace=source.workspace;
-    const inPlace=()=>home(workspace)&&(!proof||proof.active());
-    return exclusive(cancel,async(signal,guard)=>{
+    let wordTarget;
+    const inPlace=()=>home(workspace)&&(!proof||proof.active())&&(!wordTarget||wordTarget());
+    return exclusive(cancel,async(signal,guard,followMount)=>{
       if(grant)throw Error('Already linked to window '+grant.w.id+'. Check webos windows. Only the user can close that link with ×.');
       let app,path,file,existing;
       const menu=apps();
@@ -2676,12 +2690,40 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       highlight(w);
       // A pending editor launch waits only for its own workspace and window.
       const waitForEditor=['wordcraft','cadcraft','solidcraft','photocraft','opencadstudio'].includes(app)?90000:30000;
-      let mount;
+      const word=app==='wordcraft'&&!existing&&studioMounts.get(w);
+      if(word){
+        const epoch=documentEpoch;
+        // The wrapper republishes the same immutable Files revision at load.
+        // A manual Retry, Save As, or replacement must never inherit this wait.
+        wordTarget=()=>{
+          const binding=w.launchContext;
+          return epoch===documentEpoch&&here(w,workspace)&&!w.closePending&&w.app===app&&
+            studioMounts.get(w)===word&&!word.signal?.aborted&&
+            (path?binding?.owner===owner&&binding.path===path&&binding.sha256===file.sha256&&
+              binding.acceptedRevision===file.acceptedRevision:!binding);
+        };
+        if(word.state==='loading')signal=followMount();
+      }
+      let mount,announced=false;
+      const progress='WordCraft is still loading. Waiting for this window…';
       notice='Opening '+label+'…';
       notify();
       const start=performance.now();
-      while(!signal.aborted&&performance.now()-start<waitForEditor){
+      while(!signal.aborted&&(word||performance.now()-start<waitForEditor)){
         if(!inPlace()||!here(w,workspace))break;
+        if(word){
+          if(word.state==='failed')break;
+          if(word.state==='loading'){
+            if(!announced&&performance.now()-start>=waitForEditor){
+              announced=true;
+              notice=progress;
+              if(foreground())feedback(notice);
+              notify();
+            }
+            await new Promise(resolve=>setTimeout(resolve,120));
+            continue;
+          }
+        }
         if(app==='opencadstudio'){
           const currentMount=studioMounts.get(w);
           mount??=currentMount;
@@ -2696,8 +2738,10 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
             return {app,window:String(w.id),status:'Launched',editor:false};
           }
         }
-        const ready=candidate(w);
-        if(ready?.editor.stamp()){
+        const ready=candidate(w),stamp=ready?.editor.stamp();
+        // A deferred recovery or failed writer registration can resolve ready.
+        if(word&&(!stamp||typeof ready.editor.mcp!=='function'||typeof ready.editor.openWriter!=='function'))break;
+        if(stamp){
           guard();
           if(path&&(ready.file.path!==path||alreadyOpen()!==w))stale();
           remember(ready,listed);
@@ -2711,9 +2755,13 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
         }
         await new Promise(resolve=>setTimeout(resolve,120));
       }
+      if(word&&(signal.aborted||!inPlace())){
+        if(notice===progress||notice==='Opening '+label+'…')notice='WordCraft connection stopped. Check the window in Apps.';
+        stale();
+      }
       if(app==='wordcraft'&&!signal.aborted&&inPlace()&&here(w,workspace)&&w.app===app){
-        slowWordcraft.add(w);
-        notice=wordcraftWait;
+        failedWordcraft.add(w);
+        notice=wordcraftFailure;
         if(foreground())feedback(notice);
         if(proof)throw Error(notice);
         return {app,window:String(w.id),status:notice};
@@ -3027,13 +3075,13 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     if(limit&&!requestedTarget(cancel).ordinary)documentError();
     if(selectionOnly||locations||placeChoices)documentError();
     const workspace=source.workspace, epoch=documentEpoch, prior=new Set(desktop.windows);
-    // A second request cannot clone a blank window still loading after a
-    // timeout. Never adopt it automatically or restrict the human launcher.
-    if(app==='wordcraft'&&desktop.windows.some(w=>slowWordcraft.has(w)&&here(w,workspace)&&
-       w.app===app&&!w.launchContext&&!candidate(w)?.editor.stamp()))throw Error(wordcraftWait);
+    // A second request cannot clone a failed blank. Never adopt it
+    // automatically or restrict the human launcher.
+    if(app==='wordcraft'&&desktop.windows.some(w=>failedWordcraft.has(w)&&here(w,workspace)&&
+       w.app===app&&!w.launchContext&&!candidate(w)?.editor.stamp()))throw Error(wordcraftFailure);
     const result=await open(app,cancel,undefined,metric);
     const target=desktop.windows.find(w=>String(w.id)===result.window);
-    if(app==='wordcraft'&&slowWordcraft.has(target))throw Error(wordcraftWait);
+    if(app==='wordcraft'&&failedWordcraft.has(target))throw Error(wordcraftFailure);
     const entry=target&&listed.get(target);
     const check=guard=>{
       guard();
