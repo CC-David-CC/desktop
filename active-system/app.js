@@ -1464,7 +1464,10 @@ class Desktop {
   // Opt in only for a newly launched companion. Arrange before the first render
   // so asynchronous app mounting never receives a pending focus request.
   placeCompanion(origin,child){
-    if(!origin||this.singleApp||this.mobile||this.workWidth()<1100||this.viewport.clientHeight<480)return false;
+    // qcodex can keep its prompt alongside the app at the standard
+    // minimum width of 340 px per window on a non-compact desktop.
+    const minimum=origin?.app==='qcodex'?680:1100;
+    if(!origin||this.singleApp||this.mobile||this.workWidth()<minimum||this.viewport.clientHeight<480)return false;
     const right=origin.tileSide==='right'||(origin.x+origin.w/2>this.workWidth()/2&&origin.tileSide!=='left');
     const side=right?'right':'left';
     if(origin.restore||origin.tileSide!==side){

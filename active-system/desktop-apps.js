@@ -2041,7 +2041,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   // List window capabilities without exposing an unlinked title, file or
   // command token to the guest. A directory refresh is not a writer grant.
   const offers=new WeakMap();
-  function directory(human=false){
+  function directory(human=false,allWorkspaces=false){
     if(!connected())return [];
     const menu=apps(),commands=new Map(),index=new WeakMap(),rows=[];
     try{
@@ -2056,7 +2056,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     for(const w of desktop.windows){
       if(w===source||w.ownerSub&&w.ownerSub!==owner||typeof accountWindow==='function'&&!accountWindow(w))continue;
       const local=w.workspace===source.workspace;
-      if(!human&&!local)continue;
+      if(!human&&!allWorkspaces&&!local)continue;
       const app=menu.has(w.app)||editable(w.app)||w.app==='qcodex'?w.app:'other';
       const row={window:String(w.id),app,workspace:w.workspace+1,access:'none',
         linked:linked?.w===w,busy:false,minimized:!!w.minimized,rolled:!!w.rolled};
@@ -2102,10 +2102,11 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       }
       rows.push(row);
     }
-    if(!human)listed=index;
+    if(!human&&!allWorkspaces)listed=index;
     return rows;
   }
   function forget(){
+    targets.clear();
     listed=new WeakMap();
     picker=new WeakMap();
   }
@@ -2117,6 +2118,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   function end(message){
     dismissPlaces();
     dismissDocuments();
+    documentEpoch++;
     const g=grant;
     highlight(null);
     forget();
@@ -2161,11 +2163,8 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   function model(id,nextTurn,pick){
     if(id!==thread){dismissPlaces();dismissDocuments();}
     if(turn!==nextTurn||id!==thread)documentEpoch++;
-    if(locations&&turn!==nextTurn){
-      if(id&&nextTurn&&locations.turn&&pick?.offer===locations.display&&locations.thread===id&&locations.turn!==nextTurn)
-        locations.selected=pick.index;
-      else dismissDocuments();
-    }
+    if(locations&&turn!==nextTurn&&(!id||!nextTurn||locations.thread!==id||pick?.waiting!==locations.display))
+      dismissDocuments();
     usingModel=true;
     turn=nextTurn;
     // A new or resumed CLI conversation cannot inherit a live editor.
@@ -2293,6 +2292,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     notify();
   }
   function leaveModel(){
+    targets.clear();
     usingModel=false;
     documentEpoch++;
     turn=undefined;
@@ -2338,12 +2338,36 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     locationTimer=setTimeout(()=>{if(offer===locations)dismissDocuments();},120000);
     return offer.display;
   }
-  async function openDocument(raw,cancel,pick,listedWindow){
+  // A trusted terminal submission can survive exactly one turn boundary.
+  // An ordinary model path still needs the on-screen chooser for duplicates.
+  function beginFileInput(){
+    if(!foreground()||operation||grant||locations&&!locations.rows)return;
+    const workspace=source.workspace,epoch=documentEpoch,pending=locations;
+    // A fresh Bash launch can select another saved conversation. Tickets
+    // from before leaveModel() still fail the epoch check below.
+    const previous=turn,conversation=usingModel?thread:undefined,until=performance.now()+120000;
+    let used=false;
+    return {offer:pending?.display,open(raw,cancel,id,nextTurn,index){
+      if(used)documentError();
+      used=true;
+      cancel.throwIfAborted();
+      if(!home(workspace)||!usingModel||!id||id!==thread||!nextTurn||nextTurn!==turn||
+         nextTurn===previous||conversation!=null&&conversation!==id||epoch+1!==documentEpoch||
+         pending!==locations||operation||grant||performance.now()>=until)documentError();
+      if(pending){
+        if(!Number.isInteger(index)||!pending.rows[index])documentError();
+        return openDocument(raw,cancel,{offer:pending,index});
+      }
+      if(index!==undefined||!raw.startsWith('/workspace/'))documentError();
+      return openDocument(raw,cancel,undefined,undefined,raw);
+    }};
+  }
+  async function openDocument(raw,cancel,pick,listedWindow,explicitPath){
     const workspace=source.workspace,conversation=thread,epoch=documentEpoch;
     const active=()=>home(workspace)&&epoch===documentEpoch&&conversation===thread&&apps().has('files');
     const query=documents.documentQuery(raw);
     const existing=locations?.name===query.name?locations:null;
-    if(!pick&&existing?.selected!==undefined)pick={offer:existing,index:existing.selected};
+    if(explicitPath!==undefined&&(locations||!query.path||explicitPath!==raw))documentError();
     const old=pick?.offer;
     if(pick&&(!old||old!==existing||!old.rows[pick.index]||old.workspace!==workspace||
        old.thread!==thread||query.path&&old.rows[pick.index].path!==query.path))documentError();
@@ -2369,13 +2393,15 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
         const view=views.find(v=>v?.w===w);
         if(!entry||!view||entry.workspace!==workspace||!unchangedWindow(view,{w,...entry}))documentError();
       }
-      if(!pick&&rows.length!==1){
+      if(!pick&&!explicitPath&&rows.length!==1){
         const offer=offerDocuments(rows,query.name,views,workspace);
         return {answer:{status:'Choose a document location',
           ...(listedWindow?{}:{choices:offer.options.map(({path,folder})=>({path,folder}))}),
           next:'Ask which location and stop. Select one above the terminal or reply with exactly one displayed location.'}};
       }
-      const i=pick?.index??0,view=views[i];
+      const i=explicitPath?rows.findIndex(row=>row.path===query.path):pick?.index??0;
+      if(!rows[i])documentError();
+      const view=views[i];
       if(listedWindow&&view?.w!==listedWindow.w)documentError();
       if(view&&(!view.editor||!view.stamp||craftOwners.has(view.w)))documentError();
       const check=guard=>{guard();if(!ctx.valid()||!active())stale();};
@@ -2773,8 +2799,131 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     const id=craftTools[grant.w.app].find(c=>c.endsWith('-history'));
     return run(grant.link,id,{direction},lifetime);
   }
-  return Object.freeze({catalog,choices,directory,state,open,share,release,run,tools,history,model,stop,view,
-    weather,cancelForecast,dismissPlaces,...(documents?{openDocument,dismissDocuments,leaveModel}:{})});
+  // Layout is independent of document access. A snapshot binds a target to
+  // a real window and geometry, never to a mutable title or current focus.
+  const layoutOptions=['left','right','top','bottom','maximize','restore','minimize','bounds'];
+  const windowField={type:'string',minLength:1,maxLength:64,
+    description:'Use target from the latest list_windows, never a title or document link.'};
+  const wordField={type:'string',minLength:1,maxLength:96};
+  const pixel={type:'integer',minimum:0,maximum:65535};
+  const describe=(id,description,properties={},required=[])=>({id,description,
+    parameters:{type:'object',properties,required,additionalProperties:false}});
+  const windowCommands=[
+    describe('list_apps','Find launchable WebOS applications by optional ID or name fragment. Returns IDs and display names.',{filter:wordField}),
+    describe('list_windows','List my windows, bounds in desktop pixels, workspaces and existing access. Lists no private titles and grants no editing rights.'),
+    describe('launch_app','Launch a WebOS app by exact ID. Side by side where space permits, otherwise a separate window. To open a saved file use Files instead. Never repeat an uncertain launch.',{app:wordField},['app']),
+    describe('focus_window','Restore and focus the chosen window on this workspace only when asked to bring it forward.',{target:windowField},['target']),
+    describe('arrange_window','Arrange one listed window without switching workspaces. For bounds specify x, y, width and height in desktop pixels. Re-list after changes.',{
+      target:windowField,layout:{type:'string',enum:layoutOptions},x:pixel,y:pixel,width:pixel,height:pixel},['target','layout']),
+  ];
+  const targets=new Map();
+  const bounds=w=>({x:Math.round(w.x),y:Math.round(w.y),width:Math.round(w.w),height:Math.round(w.h)});
+  const layoutState=w=>({workspace:w.workspace+1,...bounds(w),maximized:!!w.restore,
+    minimized:!!w.minimized,rolled:!!w.rolled,side:w.tileSide??null});
+  const geometry=w=>JSON.stringify([w.workspace,w.x,w.y,w.w,w.h,w.tileSlot,w.tileSide,w.minimized,w.rolled,
+    w.restore,desktop.workWidth(),desktop.viewport.clientHeight,desktop.singleApp,source.workspace]);
+  const uniqueWindow=w=>desktop.windows.filter(item=>String(item.id)===String(w.id)).length===1;
+  const ownWindow=w=>connected()&&uniqueWindow(w)&&uniqueWindow(source)&&desktop.windows.includes(w)&&(!w.ownerSub||w.ownerSub===owner)&&
+    (typeof accountWindow!=='function'||accountWindow(w))&&(w===source||apps().has(w.app))&&
+    (!craftOwners.has(w)||craftOwners.get(w)===grant);
+  // System confirmations attach to the body, outside the Desktop root.
+  const layoutBlocked=()=>!!document.querySelector('dialog[open],.popup,.popup-backdrop');
+  // Keyboard focus can move independently of the shell's last pointer click.
+  function layoutForeground(){
+    if(!foreground())return false;
+    const field=document.activeElement;
+    if(!field?.matches?.('input,textarea,select,iframe,[contenteditable]')&&!field?.isContentEditable)return true;
+    return field.tagName==='TEXTAREA'&&field.classList.contains('terminal-input')&&
+      field.closest('.window')?.dataset.window===String(source.id);
+  }
+  function windowListing(){
+    targets.clear();
+    const rows=directory(false,true),blocked=layoutBlocked();
+    rows.unshift({window:String(source.id),app:source.app,workspace:source.workspace+1,access:'none',terminal:true});
+    const byId=new Map(desktop.windows.map(w=>[String(w.id),w]));
+    const windows=rows.filter(row=>uniqueWindow(byId.get(row.window))).map(row=>{
+      const w=byId.get(row.window);
+      const entry={...row,...layoutState(w),focused:w.id===desktop.active&&w.workspace===desktop.current};
+      if(!blocked&&!row.busy&&ownWindow(w)&&!operation&&[w.x,w.y,w.w,w.h].every(Number.isFinite)){
+        const target='w'+w.id+'-'+crypto.randomUUID().slice(0,12);
+        targets.set(target,{w,thread,app:w.app,binding:w.launchContext,geometry:geometry(w),until:performance.now()+120000});
+        entry.target=target;
+        entry.canFocus=layoutForeground()&&w.workspace===desktop.current;
+        entry.canArrange=!desktop.singleApp&&(layoutForeground()||w.workspace!==desktop.current);
+      }
+      return entry;
+    });
+    return {currentWorkspace:desktop.current+1,terminalWorkspace:source.workspace+1,
+      area:{width:desktop.workWidth(),height:desktop.viewport.clientHeight,singleWindow:!!desktop.singleApp},windows};
+  }
+  async function manageWindow(name,args,cancel){
+    cancel.throwIfAborted();
+    if(!connected())stale();
+    const error=message=>({error:message});
+    if(name==='list_apps'){
+      const query=(args.filter||'').trim().toLowerCase();
+      return {apps:catalog().filter(({id,name})=>id.toLowerCase().includes(query)||name.toLowerCase().includes(query))};
+    }
+    if(name==='list_windows')return windowListing();
+    if(operation)return error('Wait for the current action to finish.');
+    if(layoutBlocked())return error('Finish the open dialog or menu first.');
+    if(name==='launch_app'){
+      if(!apps().has(args.app))return error('Choose the exact app ID from list_apps.');
+      if(!uniqueWindow(source)||!layoutForeground())return error('Return to the terminal first. No app was launched.');
+      if(grant)return error('Keep the linked editor connected. No new window was opened.');
+      return open(args.app,cancel);
+    }
+    const snapshot=targets.get(args.target);
+    const refresh=()=>error('Window or layout changed. List windows again before choosing a target.');
+    if(!snapshot)return refresh();
+    const {w}=snapshot;
+    if(snapshot.thread!==thread||performance.now()>=snapshot.until||!ownWindow(w)||
+        snapshot.app!==w.app||snapshot.binding!==w.launchContext||snapshot.geometry!==geometry(w))return refresh();
+    if(name!=='focus_window'&&name!=='arrange_window')return error('Choose a listed Desktop action.');
+    const focus=name==='focus_window',mode=args.layout,custom=mode==='bounds';
+    const size=['x','y','width','height'];
+    const width=desktop.workWidth(),height=desktop.viewport.clientHeight;
+    if(!focus){
+      if(desktop.singleApp)return error('Only one full-size window fits on this screen.');
+      if(!layoutOptions.includes(mode)||size.some(key=>custom?!Number.isSafeInteger(args[key]):Object.hasOwn(args,key)))
+        return error('Choose a layout, or provide x, y, width and height for bounds only.');
+      if(custom&&(args.x<0||args.y<0||args.width<Math.min(340,width)||args.height<desktop.config.titleHeight+90||
+         args.x+args.width>width||args.y+args.height>height))return error('The requested bounds do not fit the desktop.');
+      if(['left','right'].includes(mode)&&width<600||['top','bottom'].includes(mode)&&height<300)
+        return error('The screen is too small to split in that direction.');
+    }
+    // A requested background layout may only affect that hidden workspace.
+    // A person who started typing or moved elsewhere keeps keyboard focus.
+    if((focus||w.workspace===desktop.current)&&(!layoutForeground()||w.workspace!==desktop.current))
+      return error('The user is working elsewhere. No focus or layout change was made.');
+    cancel.throwIfAborted();
+    targets.delete(args.target);
+    if(focus){
+      w.rolled=false;
+      desktop.activateWindow(w);
+    }else{
+      if(mode==='minimize'){
+        w.minimized=true;
+        if(desktop.active===w.id)desktop.active=null;
+      }else{
+        w.minimized=false;w.rolled=false;
+        if(mode==='restore'||mode==='maximize'){
+          if(!!w.restore!==(mode==='maximize'))desktop.toggleMaximize(w);
+        }else{
+          desktop.clearWindowArrangement(w);
+          if(custom)Object.assign(w,{x:args.x,y:args.y,w:args.width,h:args.height});
+          else w.tileSide=mode;
+        }
+        desktop.fitWindow(w);
+      }
+      if(w.workspace===desktop.current)desktop.render();
+      else desktop.saveLayout();
+    }
+    if(!ownWindow(w))stale();
+    return {window:String(w.id),app:w.app,...layoutState(w),focused:w.id===desktop.active&&w.workspace===desktop.current};
+  }
+  return Object.freeze({windowCommands,manageWindow,catalog,choices,directory,state,open,share,release,run,tools,history,model,stop,view,
+    weather,cancelForecast,dismissPlaces,...(documents?{openDocument,beginFileInput,dismissDocuments,leaveModel}:{})});
 }
 
 // Called on the mounted chat host. The socket gets opaque list IDs, never document tokens.

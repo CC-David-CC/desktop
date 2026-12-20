@@ -140,6 +140,144 @@ with sync_playwright() as pw:
     page.add_script_tag(content=fixture)
     js=page.evaluate
     js("boot()")
+    js("""async () => {
+      const snapshot={...desktop}, records=desktop.windows.map(w=>({...w}));
+      const data=(id,extra={})=>Object.assign(desktop.windows.find(w=>w.id===id),extra);
+      const origin=data(1),a=data(2),b=data(3,{workspace:1});
+      let paints=0,saves=0;
+      const rect=w=>({x:w.x,y:w.y,w:w.w,h:w.h});
+      for(const item of desktop.windows)Object.assign(item,{x:30,y:42,w:470,h:420});
+      Object.assign(desktop,{singleApp:false,workWidth:()=>1200,viewport:{clientHeight:750},
+        config:{titleHeight:30},activateWindow(w){this.active=w.id;w.minimized=false;},
+        saveLayout(){saves++;},render(){paints++;},
+        clearWindowArrangement(w){delete w.tileSide;delete w.restore;},
+        toggleMaximize(w){
+          if(w.restore){Object.assign(w,w.restore);delete w.restore;}
+          else w.restore=rect(w);
+        },fitWindow(w){
+          if(w.restore)Object.assign(w,{x:0,y:0,w:1200,h:750});
+          else if(w.tileSide)Object.assign(w,{x:w.tileSide==='right'?600:0,y:0,w:600,h:750});
+        }
+      });
+      const act=(name,args={},sig=signal)=>api.manageWindow(name,args,sig);
+      const list=async()=> (await act('list_windows')).windows;
+      const get=async w=>(await list()).find(x=>x.window===String(w.id));
+      const initial=await list();
+      check((await act('list_apps',{filter:'word'})).apps.map(x=>x.id).join(' ')==='wordcraft');
+      check(!JSON.stringify(initial).includes('.docx')&&!initial.some(x=>x.window==='4'));
+      check(initial.find(w=>w.window==='3').workspace===2);
+      check(initial.find(w=>w.window==='3').access==='none');
+      check(initial.find(w=>w.window==='2').width===470);
+      check(initial.filter(w=>w.target).every(w=>typeof w.canFocus==='boolean'&&typeof w.canArrange==='boolean'));
+      const arrange=(target,layout,extra={})=>act('arrange_window',{target,layout,...extra});
+      const focus=target=>act('focus_window',{target});
+      const ob=await get(b);
+      check((await focus(ob.target)).error&&desktop.current===0);
+      const bg=await arrange(ob.target,'left');
+      check(bg.width===600&&bg.x===0&&desktop.active===1&&paints===0&&saves===1);
+      check((await arrange(ob.target,'right')).error);
+      const oa=await get(a);
+      a.x++;
+      check((await arrange(oa.target,'minimize')).error&&!a.minimized);
+      const rebinding=await get(a);
+      a.launchContext={};
+      check((await focus(rebinding.target)).error&&desktop.active===1);
+      delete a.launchContext;
+      let item=await get(a);
+      check((await arrange(item.target,'bounds',{x:-1,y:50,width:300,height:300})).error);
+      check((await arrange(item.target,'bounds',{x:500,y:50,width:800,height:300})).error);
+      check((await arrange(item.target,'right',{x:1})).error);
+      const custom=await arrange(item.target,'bounds',{x:380,y:10,width:560,height:440});
+      check(custom.width===560&&custom.y===10&&custom.x===380&&custom.height===440&&desktop.active===1);
+      check((await arrange((await get(a)).target,'maximize')).maximized);
+      check((await arrange((await get(a)).target,'restore')).x===380);
+      check((await arrange((await get(a)).target,'minimize')).minimized);
+      check((await focus((await get(a)).target)).focused&&desktop.active===a.id&&!a.minimized);
+      check((await arrange((await get(a)).target,'left')).error);
+      check(!(await get(a)).canArrange);
+      desktop.active=1;
+      item=await get(a);
+      desktop.singleApp=true;
+      check((await arrange(item.target,'left')).error);
+      check((await arrange((await get(a)).target,'left')).error);
+      desktop.singleApp=false;
+      item=await get(a);
+      const aborted=new AbortController();aborted.abort();
+      await rejected(()=>act('focus_window',{target:item.target},aborted.signal));
+      check(desktop.active===1);
+      api.model('unrelated');
+      check((await focus(item.target)).error);
+      api.model('first');
+      check((await act('launch_app',{app:'/workspace/Documents/Red.docx'})).error);
+      check((await act('launch_app',{app:'qcodex'})).error&&!launches.length);
+      check(!link()&&!calls&&!dialogs);
+      const originalRoot=desktop.root;
+      desktop.root=document.createElement('div');
+      document.body.append(desktop.root);
+      const available=await get(a);
+      const dialog=document.createElement('dialog');
+      document.body.append(dialog);
+      dialog.showModal();
+      check((await act('launch_app',{app:'files'})).error&&!launches.length,'no modal launch');
+      check((await focus(available.target)).error&&desktop.active===1);
+      check((await arrange(available.target,'minimize')).error&&!a.minimized);
+      check(!(await get(a)).target,'dialog on body blocks layout');
+      dialog.close();dialog.remove();
+      const pending=await get(a);
+      const field=document.createElement('input');
+      desktop.root.append(field);field.focus();
+      check((await focus(pending.target)).error&&desktop.active===1);
+      check((await arrange(pending.target,'minimize')).error&&!a.minimized);
+      check((await act('launch_app',{app:'files'})).error&&!launches.length);
+      const focused=await get(a);
+      check(!focused.canFocus&&!focused.canArrange);
+      field.remove();
+      const conflict=await get(a);
+      const collision={...a};
+      desktop.windows.push(collision);
+      check((await focus(conflict.target)).error&&desktop.active===1);
+      check(!(await get(a)));
+      desktop.windows.pop();
+      const afterDialog=await get(a);
+      check(!!afterDialog.target);
+      const popup=document.createElement('div');
+      popup.className='popup';
+      desktop.root.append(popup);
+      check((await focus(afterDialog.target)).error&&desktop.active===1);
+      check(!(await get(a)).target,'popup inside desktop blocks layout');
+      desktop.root.remove();desktop.root=originalRoot;
+      const onlyRemote=await get(b);
+      desktop.active=a.id;
+      check((await arrange(onlyRemote.target,'right')).x===600);
+      check(desktop.active===a.id&&desktop.current===0);
+      desktop.active=1;
+      const stale=await get(a);
+      const temp={...a};
+      desktop.windows[desktop.windows.indexOf(a)]=temp;
+      check((await arrange(stale.target,'left')).error,'same id must not transfer a target');
+      desktop.windows[desktop.windows.indexOf(temp)]=a;
+      api.choices();
+      red.version++;
+      await list();
+      await rejected(()=>api.share('2',signal));
+      red.version--;
+      const opened=await act('launch_app',{app:'files'});
+      check(opened.status==='Launched'&&opened.app==='files'&&launches.join(' ')==='files');
+      check(desktop.windows.pop().app==='files');
+      launches.length=0;
+      const savedSession=currentSession,target=await get(a);
+      currentSession={public:{...savedSession.public}};
+      await rejected(()=>focus(target.target));
+      currentSession=savedSession;
+      check(!link()&&!calls&&!dialogs);
+      for(const key of Object.keys(desktop))if(!(key in snapshot))delete desktop[key];
+      Object.assign(desktop,snapshot);
+      for(const [n,w] of desktop.windows.entries()){
+        for(const key of Object.keys(w))if(!(key in records[n]))delete w[key];
+        Object.assign(w,records[n]);
+      }
+    }""")
+    print('PASS stable Desktop targets, bounds, other workspaces, cancellation, privacy and session changes')
     assert js("""()=>new Promise(resolve=>{
       const type='codi-guest-files-changed', seen=[];
       const observe=event=>{
@@ -510,18 +648,60 @@ with sync_playwright() as pw:
       local.directory();
       const conflict=await local.share('61',signal);
       check(!local.state().linked&&!conflict.choices&&!JSON.stringify(conflict).includes('Same.docx'));
-      const reply=()=>({offer:local.state().documents,index:1});
-      local.model('first','2',reply());
+      const reply=next=>{
+        const ticket=local.beginFileInput();
+        check(ticket&&ticket.offer===local.state().documents,'no active terminal submission');
+        local.model('first',next,{waiting:ticket.offer});
+        return ()=>ticket.open('Same.docx',signal,'first',next,1);
+      };
+      const stale=reply('2');
       south.version++;
-      await rejected(request);
+      await rejected(stale);
+      await rejected(stale);
       check(!local.state().linked);
       await request();
-      local.model('first','3',reply());
-      const result=await request();
+      const automatic=local.state().documents;
+      local.model('first','auto',{waiting:automatic});
+      check(automatic===local.state().documents);
+      const held=reply('3');
+      // A command cannot spend a pending human answer via a shell path.
+      const again=await local.open('/workspace/B/Same.docx',signal);
+      check(again.choices.length===2&&!local.state().linked);
+      await rejected(held);
+      const pick=reply('4');
+      const result=await pick();
+      await rejected(pick);
       check(result.window==='62'&&result.linked&&local.state().linked.path==='B/Same.docx');
       check(north.text==='Human draft 0'&&south.text==='Human draft 1');
       await rejected(()=>local.open('/workspace/A/Same.docx',signal));
       check(local.state().linked.window==='62');
+      local.stop();
+      // The first user message in a restored conversation can specify
+      // the complete path, but a bare model command still cannot do this.
+      const exact='/workspace/B/Same.docx';
+      const full=local.beginFileInput();
+      local.model('first','5');
+      await rejected(()=>full.open(exact,signal,'first','4'));
+      await rejected(()=>full.open(exact,signal,'first','5'));
+      const stopped=local.beginFileInput();
+      local.model('first','6');
+      local.stop();
+      await rejected(()=>stopped.open(exact,signal,'first','6'));
+      const switched=local.beginFileInput();
+      local.model('second','7');
+      local.model('first','8');
+      await rejected(()=>switched.open(exact,signal,'first','8'));
+      const path=local.beginFileInput();
+      local.model('first','9');
+      const restored=await path.open(exact,signal,'first','9');
+      check(restored.window==='62'&&restored.linked&&local.state().linked.path==='B/Same.docx');
+      await rejected(()=>path.open(exact,signal,'first','9'));
+      check(north.text==='Human draft 0'&&south.text==='Human draft 1');
+      local.stop();
+      local.leaveModel();
+      const freshChat=local.beginFileInput();
+      local.model('resumed','10');
+      check((await freshChat.open(exact,signal,'resumed','10')).window==='62');
       local.stop();
       local.leaveModel();
       const version=files.version;
