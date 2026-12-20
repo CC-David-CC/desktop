@@ -4,13 +4,15 @@ import os
 from playwright.sync_api import sync_playwright, expect
 
 root = Path(__file__).resolve().parents[1]
-weather = root.parents[1]/'apps/pohoda'
+weather = Path(os.getenv('WEBOS_WEATHER',root.parents[1]/'apps/pohoda'))
 origin = 'https://desktop.test/'
 setup = """
 const make=(tag,cls='',text='')=>Object.assign(document.createElement(tag),{className:cls,textContent:text});
 const textButton=(text,onclick)=>Object.assign(make('button','',text),{onclick});
 const enabledApp=id=>id==='weather',windowHasChanges=()=>false;
-const session={},chat={id:1,app:'ai-chat',workspace:0,ownerSub:'member'};
+const desktopMenu=[{name:'Weather'}],applicationIds={Weather:'weather'},visibleMenuEntries=entries=>entries;
+const applicationName=(id,name)=>name,menuDisabledTitle=()=>false;
+const session={public:{kind:'registered',sub:'member'}},chat={id:1,app:'ai-chat',workspace:0,ownerSub:'member'};
 const life=new AbortController(),queries=[],visits=[],policy={applications:false,revision:'v1'};
 const sessionHost={w:chat,session:()=>session,signal:life.signal,storage:{signedInSubject:()=>'member'},
   assistantCommands,ui:{confirm:confirmDesktop}};
@@ -29,7 +31,7 @@ mount = """async()=>{
     async places(city,locale,signal){
       queries.push(city);
       if(city==='Slow')await new Promise(resolve=>{release=resolve;signal.addEventListener('abort',()=>window.stopped=true)});
-      return ['Oregon','Maine'].map((admin1,i)=>({name:'Portland',id:'fixture'+i,lat:45-i,lon:-120+i,admin1,countryCode:'US'}));
+      return (chat.app==='qcodex'?['OR','ME']:['Oregon','Maine']).map((admin1,i)=>({name:'Portland',id:'fixture'+i,lat:45-i,lon:-120+i,admin1,countryCode:'US'}));
     },
     async weather({place}){
       visits.push(place.name);
@@ -47,9 +49,10 @@ mount = """async()=>{
       const w={id:2,app,workspace:0,recordContext};
       this.windows.push(w);
       const commands=registry.scope({appId:app,windowId:'2',owner:'member',isOpen:()=>this.windows.includes(w)});
-      const view=mount({w,commands,signal:life.signal,storage:{signedInSubject:()=>null},
+      const view=mount({w,commands,setTitle:label=>w.placeLabel=label,signal:life.signal,storage:{signedInSubject:()=>null},
         location:{watch(){window.locationRequested=true;}}});
       view.element.style.cssText='height:680px;width:960px;display:block';
+      view.element.dataset.window=String(w.id);
       document.body.append(view.element);
       return w;
     }};
@@ -110,6 +113,49 @@ with sync_playwright() as pw:
     page.evaluate("window.dispatchEvent(new Event('webos:assistant-tools-changed'));release()")
     assert page.evaluate('pending') is None
     assert page.evaluate('window.stopped&&visits.length===1')
+    assert not errors,errors
+    page.reload()
+    page.add_script_tag(path=root/'active-system/desktop-apps.js')
+    page.add_script_tag(content=setup)
+    page.evaluate("chat.app='qcodex'")
+    page.evaluate(mount)
+    page.evaluate("""()=>{
+      window.request=(city,id)=>api.weather(city,id,life.signal);
+      window.tryRequest=(city,id)=>Promise.resolve().then(()=>request(city,id)).then(()=>'',e=>e.message);
+      window.api=qcodexDesktop(sessionHost,session,{signal:life.signal,notify(){}});
+      window.desk=sessionHost.desktop;
+      desk.active=1;
+      recordReviewVisibility(desk,chat);
+    }""")
+    js=page.evaluate
+    assert js("request('Portland')")=={'app':'weather','window':'2',
+        'choices':['Portland, OR, US','Portland, ME, US'],
+        'next':'Ask which place. Use webos weather with the full label.'}
+    assert js("queries.length===1&&!visits.length&&!window.locationRequested&&!desk.windows[1].placeLabel")
+    expect(approve).to_have_count(0)
+    assert js("api.directory()[0].access")== 'forecast'
+    forecast=js("request('Portland, Maine','2')")
+    assert forecast['current']['temperatureC']==18 and forecast['current']['temperatureF']==64.4
+    assert forecast['daily'][0]['minF']==48.2 and forecast['daily'][0]['maxF']==69.8
+    assert forecast['stale'] is False and forecast['place']=='Portland, ME, US'
+    assert js("visits.length===1&&desk.windows.length===2&&!api.state().choices")
+    expect(page.locator('.place-pill .place-name')).to_have_text('Portland, ME')
+    assert js("desk.windows[1].placeLabel")==forecast['place']
+    assert js("request('Portland')")['choices'][1]=='Portland, ME, US'
+    assert js("visits.length===1&&desk.windows[1].placeLabel==='Portland, ME, US'")
+    js('api.dismissPlaces()')
+    assert js("!api.state().choices")
+    js("()=>{window.delayed=tryRequest('Slow')}")
+    page.wait_for_function("typeof release==='function'")
+    page.locator('.place-pill').click()
+    js('release()')
+    assert js('delayed') and js("window.stopped&&visits.length===1")
+    assert 'Finish the current' in js("tryRequest('Portland, OR')")
+    page.keyboard.press('Escape')
+    assert js("request('Portland, OR, US')")['place']=='Portland, OR, US'
+    expect(page.locator('.place-pill .place-name')).to_have_text('Portland, OR')
+    assert js("visits.length===2&&!window.locationRequested")
+    print('PASS qcodex Weather lazy launch, exact title, postal codes, C/F, ambiguous city preserves prior place, manual takeover')
     assert not errors,errors
     browser.close()
     print('PASS lazy Weather, trusted approval, disambiguation, direct command reuse, revocation and no device access')

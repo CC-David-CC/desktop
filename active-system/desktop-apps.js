@@ -110,6 +110,8 @@ function publicAppContent(id,desktop,w){
             if(mounted.signal.aborted||session!==currentSession||!desktop.windows.includes(w))return;
             // Never serialize a location label into the saved layout.
             w.placeLabel=typeof label==='string'?label.trim().slice(0,160):'';
+            const forecast=terminalWeather.get(desktop);
+            if(forecast?.target===w)forecast.check();
             const win=desktop.root.querySelector('[data-window="'+w.id+'"]');
             if(win){
               const title=displayedWindowTitle(w);
@@ -1545,7 +1547,7 @@ function reserveBlankTurn(session,turn){
   used.set(turn,now+7200_000);
   return true;
 }
-const assistantWeatherRequests=new WeakSet();
+const assistantWeatherRequests=new WeakSet(),terminalWeather=new WeakMap();
 const assistantFileRequests=new WeakSet(),assistantFilePages=new WeakMap(),assistantFileOpens=new WeakMap();
 const assistantAudioReviews=new WeakMap();
 function assistantAudioReview(desktop,w,signal){
@@ -1720,6 +1722,8 @@ function notifyCraftWindows(){
   queueMicrotask(()=>{craftWindowsQueued=false;window.dispatchEvent(new Event('webos:craft-windows'));});
 }
 function recordReviewVisibility(desktop,w){
+  const forecast=terminalWeather.get(desktop);
+  if(forecast&&(w===forecast.source||w===forecast.target))forecast.check();
   const chat=w.app==='ai-chat'||w.app==='open-webui'||w.app==='qcodex';
   if(!chat&&!isCraftApp(w.app)&&!['image-editor','replicad'].includes(w.app))return;
   const pair=craftOwners.get(w)||craftSessions.get(w);
@@ -1916,6 +1920,49 @@ function claimWordCompanion(ticket,desktop,source){
   return proof.desktop===desktop&&proof.source===source&&proof.valid();
 }
 
+// A forecast can change the displayed city. Only a named place and the public
+// forecast fields cross the terminal boundary, never a window's prior place.
+function weatherName(name){
+  return typeof name==='string'&&name.length<=120&&name.trim().length>=2&&
+    /^\p{L}[\p{L}\p{M} .'’ʼ(),\-‐‑]*(?: \([1-9]\d{0,2}\))?$/u.test(name)&&
+    name.split(',').every(part=>/\p{L}/u.test(part));
+}
+function terminalForecast(result){
+  const unavailable=()=>{throw Error('Weather unavailable. Check the city and Weather window.');};
+  if(result?.error){
+    if(['Finish the current Weather action first.','Place not found. Include the region or country.',
+        'Weather request cancelled.'].includes(result.error))throw Error(result.error);
+    unavailable();
+  }
+  if(Array.isArray(result?.choices)){
+    const choices=result.choices.slice(0,15).filter(weatherName);
+    if(!choices.length)unavailable();
+    return {choices,next:'Ask which place. Use webos weather with the full label.'};
+  }
+  const time=value=>typeof value==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(value)
+    &&Number.isFinite(Date.parse(value))?value:undefined;
+  const date=value=>typeof value==='string'&&/^\d{4}-\d\d-\d\d$/.test(value)&&
+    Number.isFinite(Date.parse(value))&&new Date(value).toISOString().slice(0,10)===value?value:null;
+  const degrees=value=>Number.isFinite(value)&&value>=-150&&value<=150?value:null;
+  const fahrenheit=c=>c===null?null:Math.round((c*1.8+32)*10)/10;
+  const summary=value=>['clear','partly','cloudy','overcast','fog','drizzle','rain','heavy-rain','snow',
+    'sleet','thunder','hail'].includes(value)?value:'unknown';
+  if(!weatherName(result?.place)||typeof result.stale!=='boolean'||!time(result.current?.time)||
+     !Array.isArray(result.daily))unavailable();
+  const temperatureC=degrees(result.current.temperatureC);
+  const timezone=typeof result.timezone==='string'&&/^[A-Za-z_+-]+(?:\/[A-Za-z_+-]+){0,3}$/.test(result.timezone)
+    ?result.timezone:undefined;
+  return {place:result.place,provider:['nws','met-no'].includes(result.provider)?result.provider:undefined,
+    issuedAt:time(result.issuedAt),timezone,stale:result.stale,today:date(result.today),tomorrow:date(result.tomorrow),
+    current:{time:result.current.time,temperatureC,temperatureF:fahrenheit(temperatureC),summary:summary(result.current.summary)},
+    daily:result.daily.slice(0,7).filter(d=>date(d?.date))
+      .map(d=>{
+        const minC=degrees(d.minC),maxC=degrees(d.maxC),chance=d.precipitationProbability;
+        return {date:d.date,minC,minF:fahrenheit(minC),maxC,maxF:fahrenheit(maxC),summary:summary(d.summary),
+          precipitationProbability:Number.isInteger(chance)&&chance>=0&&chance<=100?chance:null};
+      })};
+}
+
 // Signed-in qcodex can launch apps and link one editor automatically. The
 // guest gets window numbers and a short-lived link, never native offers.
 function qcodexDesktop(host,session,{signal,notify}){
@@ -1938,7 +1985,7 @@ function qcodexDesktop(host,session,{signal,notify}){
   const requireActive=()=>foreground()||stale();
   const editable=id=>isCraftApp(id)&&!isProgram(id);
   const apps=()=>desktopLauncherApps(source.app,connected);
-  let grant,operation,notice='',thread,companion;
+  let grant,operation,notice='',thread,companion,placeChoices;
   if(!connected())stale();
 
   function highlight(w){
@@ -2004,6 +2051,12 @@ function qcodexDesktop(host,session,{signal,notify}){
         row.path=target?.file.path||(typeof displayedWindowTitle==='function'&&displayedWindowTitle(w))||w.title||row.name;
       }
       if(!local)row.reason='Other workspace';
+      else if(app==='weather'&&menu.has(app)){
+        if(w.minimized||w.rolled)row.reason='Restore Weather first';
+        else if(assistantWeatherRequests.has(desktop)){row.busy=true;row.reason='Forecast in progress';}
+        else if(weatherReady(w,window.codiDesktopCommands)){row.access='forecast';row.reason='webos weather "CITY" --window '+w.id;}
+        else row.reason='Weather not ready';
+      }
       else if(!editable(w.app))row.reason='No editor controls';
       else if(!target||!stamp||!ids?.size)row.reason='Editor not ready';
       else if(craftOwners.has(w)&&!row.linked){row.busy=true;row.reason='In use elsewhere';}
@@ -2040,10 +2093,11 @@ function qcodexDesktop(host,session,{signal,notify}){
   }
   function state(){
     const g=grant?.valid()?grant:null;
-    return {paused:false,notice,busy:!!operation,linked:g?{app:g.w.app,window:String(g.w.id),
+    return {paused:false,notice,busy:!!operation,forecast:!!operation?.forecast,choices:placeChoices,linked:g?{app:g.w.app,window:String(g.w.id),
       name:craftNames[g.w.app],path:g.file.path||'Untitled',link:g.link,...(g.writer?{separateCursor:true}:{})}:null};
   }
   function end(message){
+    dismissPlaces();
     const g=grant;
     highlight(null);
     forget();
@@ -2068,11 +2122,12 @@ function qcodexDesktop(host,session,{signal,notify}){
   lifetime.addEventListener('abort',()=>end('Desktop disconnected.'),{once:true});
 
   // Never queue an action behind another command, tab or file.
-  async function exclusive(cancel,fn,scope){
+  async function exclusive(cancel,fn,scope,forecast=false){
     const active=scope?null:requireActive();
     if(operation)throw Error('Another desktop action is in progress. Wait for its result.');
     const controller=new AbortController();
     const signal=AbortSignal.any([cancel,lifetime,controller.signal,AbortSignal.timeout(120000)]);
+    controller.forecast=forecast;
     controller.inScope=scope||(()=>foreground()===active);
     const guard=()=>!signal.aborted&&controller.inScope()||stale();
     operation=controller;
@@ -2084,6 +2139,7 @@ function qcodexDesktop(host,session,{signal,notify}){
     end('Editor disconnected. Bash and Files are still connected.');
   }
   function model(id){
+    if(id!==thread)dismissPlaces();
     // A new or resumed CLI conversation cannot inherit a live editor.
     if(thread!==undefined&&id!==thread){
       forget();
@@ -2094,6 +2150,111 @@ function qcodexDesktop(host,session,{signal,notify}){
   function catalog(){
     return [...apps()].map(([id,name])=>({id,name,editor:editable(id)}));
   }
+  const weatherLocal=w=>w.app==='weather'&&(!w.ownerSub||w.ownerSub===owner)&&
+    w.workspace===source.workspace&&(!w.minimized&&!w.rolled)&&desktop.windows.includes(w);
+  const weatherReady=(w,registry)=>registry?.list().some(c=>c.appId==='weather'&&c.windowId===String(w.id)&&c.id==='forecast');
+  function dismissPlaces(){placeChoices?.dismiss();}
+  function cancelForecast(){if(operation?.forecast)operation.abort();}
+
+  // One exact target per Desktop. Invalidate during render, including a
+  // minimize/restore or workspace round trip before a pending fetch resolves.
+  function watchWeather(target,valid,stop,signal){
+    const watch={source,target,stop,check(){if(!valid())stop();}};
+    terminalWeather.set(desktop,watch);
+    signal.addEventListener('abort',()=>{
+      if(terminalWeather.get(desktop)===watch)terminalWeather.delete(desktop);
+    },{once:true});
+    const takeover=event=>{
+      if(event.target.closest?.('[data-window]')?.dataset.window===String(target.id))stop();
+    };
+    for(const type of ['pointerdown','keydown','input','wheel','change','drop'])
+      desktop.root.addEventListener(type,takeover,{capture:true,signal});
+    document.addEventListener('visibilitychange',watch.check,{signal});
+    window.addEventListener('pagehide',stop,{signal});
+  }
+
+  // Only the browser holds this one-use action. The guest receives plain
+  // labels. A click updates Weather without submitting a message or CLI input.
+  function offerPlaces(labels,target,current,registry,receipt){
+    const control=new AbortController(),{signal}=control;
+    const element=desktop.root.querySelector('[data-window="'+target.id+'"]');
+    const view=element?.appView,prior=target.placeLabel,conversation=thread;
+    const valid=()=>!signal.aborted&&current()&&thread===conversation&&
+      (target.placeLabel===prior||receipt&&target.placeLabel===receipt.place)&&
+      element?.isConnected&&element.appView===view&&!view?.signal?.aborted&&weatherReady(target,registry);
+    if(!valid())return;
+    const dismiss=()=>{
+      if(signal.aborted)return;
+      control.abort();
+      placeChoices=null;
+      notify();
+    };
+    const choose=async(index,event)=>{
+      if(!event?.isTrusted||!event.currentTarget?.isConnected||!Object.hasOwn(labels,index)||operation)return;
+      if(!valid()||!foreground())return dismiss();
+      dismiss();
+      await weather(labels[index],String(target.id),lifetime,true);
+    };
+    placeChoices=Object.freeze({labels:Object.freeze([...labels]),choose,dismiss,receipt});
+    watchWeather(target,valid,dismiss,signal);
+    view?.signal?.addEventListener('abort',dismiss,{once:true,signal});
+  }
+
+  function weather(city,number,cancel,manual=false){
+    const workspace=source.workspace,registry=window.codiDesktopCommands;
+    if(!weatherName(city))throw Error('Use webos weather "Portland, Maine" with one named city or region.');
+    requireActive();
+    if(!registry||!apps().has('weather'))throw Error('Weather is unavailable.');
+    const local=desktop.windows.filter(w=>w.app==='weather'&&w.workspace===workspace&&(!w.ownerSub||w.ownerSub===owner));
+    const shown=local.filter(weatherLocal);
+    if(!number&&shown.length>1)throw Error('Choose a Weather window with --window NUMBER. Available windows: '+
+      shown.map(w=>w.id).join(', ')+'.');
+    let target=number?shown.find(w=>String(w.id)===number):shown[0];
+    if(!target&&(number||local.length))throw Error('Choose an open Weather window on this workspace. Restore it first if hidden.');
+    const current=()=>home(workspace)&&!document.hidden&&!source.minimized&&!source.rolled&&desktop.current===workspace&&
+      window.codiDesktopCommands===registry&&enabledApp('weather')&&(!target||weatherLocal(target));
+    return exclusive(cancel,async(signal,guard)=>{
+      if(assistantWeatherRequests.has(desktop))throw Error('A Weather request is already in progress.');
+      terminalWeather.get(desktop)?.stop();
+      assistantWeatherRequests.add(desktop);
+      let opened=false;
+      try{
+        if(!target){
+          // Reuse the ordinary companion layout, including its restoration
+          // rules. A phone returns to the terminal before any asynchronous work.
+          const before=new Set(desktop.windows);
+          target=desktop.launch('weather',undefined,Object.freeze({assistantForecast:true}),source);
+          if(!target||before.has(target)||!weatherLocal(target))stale();
+          opened=true;
+          assistantOpeningWindows.add(target);
+          if(desktop.active===target.id)desktop.activateWindow(source);
+        }
+        const id=String(target.id);
+        watchWeather(target,current,cancelForecast,signal);
+        // Weather registers only after loading preferences. A manual action
+        // while it loads must win even before the native handler is installed.
+        const start=performance.now();
+        while(!weatherReady(target,registry)){
+          guard();
+          if(performance.now()-start>15000)throw Error('Weather is still loading. Check its window.');
+          await new Promise(resolve=>setTimeout(resolve,80));
+        }
+        guard();
+        let result;
+        try{result=await registry.execute({windowId:id,command:'forecast',args:{city},signal});}
+        catch{throw Error('Weather request interrupted. Check the Weather window.');}
+        guard();
+        const response=terminalForecast(result);
+        if(response.choices)offerPlaces(response.choices,target,current,registry);
+        else if(manual)offerPlaces([],target,current,registry,response);
+        return {app:'weather',window:id,...response};
+      }finally{
+        if(opened)assistantOpeningWindows.delete(target);
+        assistantWeatherRequests.delete(desktop);
+      }
+    },current,true);
+  }
+
   const extension={docx:'wordcraft',xlsx:'gridcraft',pdf:'pdfcraft',dxf:'cadcraft'};
   function open(query,cancel){
     const workspace=source.workspace;
@@ -2184,6 +2345,7 @@ function qcodexDesktop(host,session,{signal,notify}){
   function share(number,cancel,human=false,entry){
     const workspace=source.workspace;
     const chosen=desktop.windows.find(w=>String(w.id)===number);
+    if(chosen&&weatherLocal(chosen)&&connected())throw Error('Weather uses no editor link. Use webos weather "CITY" --window '+number+'.');
     const shared=together(chosen,workspace);
     return exclusive(cancel,async(signal,guard)=>{
       if(grant?.valid()&&String(grant.w.id)===number&&(!entry||entry.file===grant.file))return state().linked;
@@ -2435,7 +2597,8 @@ function qcodexDesktop(host,session,{signal,notify}){
     const id=craftTools[grant.w.app].find(c=>c.endsWith('-history'));
     return run(grant.link,id,{direction},lifetime);
   }
-  return Object.freeze({catalog,choices,directory,state,open,share,release,run,tools,history,model,stop,view});
+  return Object.freeze({catalog,choices,directory,state,open,share,release,run,tools,history,model,stop,view,
+    weather,cancelForecast,dismissPlaces});
 }
 
 // Called on the mounted chat host. The socket gets opaque list IDs, never document tokens.
@@ -3045,6 +3208,7 @@ function assistantCommands(scope){
         const opening=c.windowId==='new';
         if(opening?!available('weather'):!bound()||!visible(c.window))return expired;
         weatherPending=true;
+        terminalWeather.get(desktop)?.stop();
         assistantWeatherRequests.add(desktop);
         const destination=opening?'Open Weather':'Use Weather window '+c.windowId;
         const approved=await wait(host.ui.confirm(destination+' to show the forecast for “'+args.city+'”? '+

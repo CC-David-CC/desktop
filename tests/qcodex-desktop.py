@@ -319,6 +319,93 @@ with sync_playwright() as pw:
       check(!api.choices().some(w=>w.window==='41'));
     }""")
     share("40")
+    js("""async()=>{
+      applicationIds.Weather='weather';
+      desktopMenu.push({name:'Weather'});
+      const stamp='2026-12-19T23:45:00-05:00',before=link(),calls=[];
+      const response={place:'Portland, ME, US',provider:'nws',timezone:'America/New_York',issuedAt:stamp,
+        today:'2026-12-19',tomorrow:'2026-12-20',stale:true,settings:'private',lat:34,lon:-85,
+        current:{time:stamp,temperatureC:-1,summary:'clear',token:'private'},
+        daily:[0,70,null,100,101].map((value,i)=>({date:'2026-12-2'+i,minC:-7,maxC:5,summary:'rain',
+          precipitationProbability:value,lat:34,extra:'private'}))};
+      let pending;
+      const add=id=>{
+        const item={app:'weather',id,workspace:0};
+        desktop.windows.push(item);
+        const root=make('section','window');root.dataset.window=String(id);document.body.append(root);
+        const commands=registry.scope({appId:item.app,windowId:String(id),owner,isOpen:()=>desktop.windows.includes(item)});
+        const off=commands.register({id:'forecast',description:'Weather'},async ({city},{signal})=>{
+          calls.push([id,city]);
+          if(city==='Private')return {...response,place:'Private, 34.70, -85.3'};
+          if(city==='Secret')throw Error('private settings');
+          if(city==='Portland')return {choices:['Portland, ME, US','Portland, OR, US','Private (1.23, 4.56)']};
+          if(city==='Slow'){
+            pending=arm();
+            pending.signal=signal;
+            await pending.promise;
+          }
+          return response;
+        });
+        return {item,root,off};
+      };
+      const a=add(120),b=add(121);
+      const ask=(place='Portland, ME',window='120')=>api.weather(place,window,signal);
+      await rejected(()=>api.weather('Portland',undefined,signal));
+      for(const invalid of ['34.70, -85.3','123','Rio\\nOslo','/workspace/Files','São,,US','x'.repeat(121)])
+        await rejected(()=>ask(invalid));
+      await rejected(()=>ask('Rome','40'));
+      await rejected(()=>api.share('120',signal));
+      check(!calls.length&&link()===before);
+      b.item.workspace=1;
+      const data=await api.weather('Portland, Maine',undefined,signal);
+      check(data.window==='120'&&data.stale&&data.place===response.place&&data.current.temperatureF===30.2);
+      check(data.current.time===stamp&&data.today===response.today&&data.tomorrow===response.tomorrow);
+      check(data.daily[0].minF===19.4&&data.daily[0].maxF===41);
+      check(JSON.stringify(data.daily.map(d=>d.precipitationProbability))==='[0,70,null,100,null]');
+      check(!/private|settings|lat|lon/.test(JSON.stringify(data)));
+      check(calls.length===1&&link()===before&&!dialogs);
+      check((await ask('Portland')).choices.length===2);
+      check(api.state().choices.labels.join('|')==='Portland, ME, US|Portland, OR, US');
+      a.item.minimized=true;
+      recordReviewVisibility(desktop,a.item);
+      check(!api.state().choices);
+      await rejected(()=>ask());
+      a.item.minimized=false;
+      for(const city of ['Private','Secret']){
+        let message;
+        try{await ask(city);}catch(e){message=e.message;}
+        check(message&&!/private|settings|34.70/i.test(message));
+      }
+      for(const field of ['workspace','minimized','rolled','source','switch','cancel','moveSource']){
+        run(()=>ask('Slow'));
+        check(api.state().forecast&&pending);
+        if(field==='cancel')api.cancelForecast();
+        else if(field==='switch'){switchTo(1,41);switchTo(0,1);}
+        else{
+          const w=['source','moveSource'].includes(field)?terminal:a.item;
+          const attr=field==='source'?'minimized':field==='moveSource'?'workspace':field;
+          w[attr]=1;recordReviewVisibility(desktop,w);
+          w[attr]=0;recordReviewVisibility(desktop,w);
+        }
+        check(pending.signal.aborted,'not cancelled on '+field);
+        pending.release();
+        check((await task).error&&!api.state().busy,'forecast interruption failed for '+field);
+        // Moving just the terminal away from its document deliberately ends
+        // the editor link. Merely switching workspaces or hiding it must not.
+        if(field==='moveSource'){
+          check(!link());
+          api.choices();
+          await api.share('40',signal);
+          check(link()&&link()!==before);
+        }else check(link()===before,'unexpected disconnect on '+field);
+        pending=null;
+      }
+      for(const {item,root,off} of [a,b]){
+        off();root.remove();desktop.windows=desktop.windows.filter(w=>w!==item);
+      }
+      check(link()&&!draft.text&&!dialogs);
+    }""")
+    print('PASS exact Weather target, redaction, rain percentages, local dates, cancellation and intact WordCraft link')
     js("draft.waiting=arm();run(()=>action())")
     page.wait_for_function("()=>draft.waiting.entered")
     js("""async()=>{
