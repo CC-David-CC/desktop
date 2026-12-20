@@ -1945,7 +1945,14 @@ class Desktop {
   }
   drag(handle,w,win,resize) {
     handle.addEventListener('pointerdown',e=>{
-      if(this.singleApp||e.target.closest('button')||e.button!==0)return;if(e.pointerType==='mouse')e.preventDefault();this.closePopups();
+      if(this.singleApp||e.target.closest('button')||e.button!==0)return;
+      // A title drag cancels native focus. Only hand back an existing
+      // shell if no other field or popup owned the keyboard at drag start.
+      const resumeShell=!resize&&win.shellInput&&win.workspaceInput===win.shellInput&&
+        (document.activeElement===document.body||document.activeElement?.matches('textarea.terminal-input'))&&
+        !this.root.querySelector('.popup');
+      if(e.pointerType==='mouse')e.preventDefault();
+      this.closePopups();
       const start={x:e.clientX,y:e.clientY,wx:w.x,wy:w.y,ww:w.w,wh:w.h};handle.setPointerCapture(e.pointerId);
       const move=event=>{
         const dx=(event.clientX-start.x)/this.scaleFactor,dy=(event.clientY-start.y)/this.scaleFactor;
@@ -1956,7 +1963,15 @@ class Desktop {
         }
         else{w.x=Math.max(0,Math.min(Math.max(0,this.workWidth()-w.w),start.wx+dx));w.y=Math.max(0,Math.min(resolution[1]-this.config.titleHeight,start.wy+dy));win.style.left=w.x+'px';win.style.top=w.y+'px';}
       };
-      const up=()=>{handle.removeEventListener('pointermove',move);handle.removeEventListener('pointerup',up);handle.removeEventListener('pointercancel',up);handle.removeEventListener('lostpointercapture',up);this.scale();this.saveLayout();};
+      const up=event=>{
+        handle.removeEventListener('pointermove',move);
+        handle.removeEventListener('pointerup',up);
+        handle.removeEventListener('pointercancel',up);
+        handle.removeEventListener('lostpointercapture',up);
+        this.scale();this.saveLayout();
+        if(resumeShell&&event.isTrusted&&event.type==='pointerup'&&event.pointerId===e.pointerId&&
+           !this.root.querySelector('.popup'))this.restoreWorkspaceInput(w);
+      };
       handle.addEventListener('pointermove',move);handle.addEventListener('pointerup',up);handle.addEventListener('pointercancel',up);handle.addEventListener('lostpointercapture',up);
     });
   }

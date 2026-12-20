@@ -98,6 +98,20 @@ with sync_playwright() as pw:
             assert shell.evaluate('e=>e.interrupts') == 0
             assert not shell.evaluate('e=>document.activeElement===e')
 
+            # A primary click or drag can return from empty desktop focus.
+            # Neither may take over an unrelated field (checked below).
+            for offset in (0, 22):
+                caption = win.locator('.window-caption').bounding_box()
+                page.mouse.move(caption['x']+30, caption['y']+20)
+                page.mouse.down()
+                if offset:
+                    page.mouse.move(caption['x']+30+offset, caption['y']+32)
+                page.mouse.up()
+                keyboard.type('R')
+                assert shell.input_value() == "echo 'first-R", app
+                keyboard.press('Backspace')
+                files.locator('.window-caption').click()
+
             win.locator('.xterm').click()
             files.locator('.resize-handle').click()
             keyboard.press('Control+c')
