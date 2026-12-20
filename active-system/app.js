@@ -914,6 +914,78 @@ class Desktop {
       },true);
     },true);
   }
+  restoreWordCraftInput(win,frame,field){
+    const view=win.appView,doc=frame.contentDocument;
+    const target=this.windows.find(w=>w.id===this.active);
+    if(!target||!accountWindow(target))return;
+    const binding=target.launchContext,owner=target.ownerSub,workspace=this.current;
+    const mounted=()=>typeof craftEditors==='undefined'?null:craftEditors.get(target);
+    const editor=mounted(),file=editor?.resource();
+    const lifetime=new AbortController(),opts={capture:true,signal:lifetime.signal};
+    // A native frame can take several paints to bring its text input back.
+    // Keep plain typing local to this handoff, only until that same input
+    // regains focus. No synthetic key events or background editor commands.
+    let text='',expiry,delivery;
+    const cancel=()=>{
+      clearTimeout(expiry);
+      clearTimeout(delivery);
+      lifetime.abort();
+      if(win.cancelCaretReturn===cancel)delete win.cancelCaretReturn;
+      if(text){
+        text='';
+        feedback('WordCraft lost focus before typing was ready. Check the document and retype the last characters.');
+      }
+    };
+    win.cancelCaretReturn?.();
+    win.cancelCaretReturn=cancel;
+    const current=()=>!lifetime.signal.aborted&&win.cancelCaretReturn===cancel&&
+      this.active===target.id&&this.current===workspace&&this.windows.includes(target)&&
+      target.workspace===workspace&&target.launchContext===binding&&target.ownerSub===owner&&
+      mounted()===editor&&(!editor||(file&&editor.resource()===file))&&
+      accountWindow(target)&&!target.minimized&&!target.rolled&&win.isConnected&&win.appView===view&&
+      !win.hidden&&!win.inert&&win.contains(frame)&&frame.contentDocument===doc&&
+      field.isConnected&&field.ownerDocument===doc&&!field.disabled&&!field.readOnly&&
+      field.matches('input[type=text]')&&!document.hidden&&document.activeElement===frame&&
+      !frame.closest('[hidden],[inert]')&&!document.querySelector('dialog[open]')&&!doc.querySelector('dialog[open]');
+    const ready=()=>{
+      if(!current()||doc.activeElement!==field)return cancel();
+      // Wait until the editor has finished handling focusin before inserting
+      // through its native text input and normal undo and input handlers.
+      const pending=text;
+      text='';
+      cancel();
+      if(pending&&!doc.execCommand('insertText',false,pending))feedback('WordCraft could not insert the first characters. Please type them again.');
+    };
+    frame.focus({preventScroll:true});
+    for(const node of [doc,document])node.addEventListener('pointerdown',cancel,opts);
+    window.addEventListener('blur',cancel,opts);
+    document.addEventListener('visibilitychange',cancel,opts);
+    doc.defaultView.addEventListener('pagehide',cancel,opts);
+    doc.addEventListener('compositionstart',cancel,opts);
+    doc.addEventListener('focusin',event=>{
+      if(event.target===field){
+        clearTimeout(delivery);
+        delivery=setTimeout(ready,0);
+      }else if(event.target!==doc.body&&event.target.tagName!=='CANVAS')cancel();
+    },opts);
+    doc.defaultView.addEventListener('keydown',event=>{
+      if(!event.isTrusted||event.defaultPrevented)return;
+      if(!current())return cancel();
+      if(event.target===field&&!text)return cancel();
+      if(event.isComposing||event.ctrlKey||event.metaKey||event.altKey||
+          (event.target!==field&&event.target!==doc.body&&event.target.tagName!=='CANVAS'))return cancel();
+      if(event.key==='Shift'||event.key==='CapsLock')return;
+      if(event.key==='Backspace'&&text)text=Array.from(text).slice(0,-1).join('');
+      else if(Array.from(event.key).length===1&&text.length<256)text+=event.key;
+      else return cancel();
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    },opts);
+    expiry=setTimeout(cancel,5000);
+    requestAnimationFrame(()=>requestAnimationFrame(()=>{
+      if(!current()||view.focus()===false)cancel();
+    }));
+  }
   restoreWorkspaceInput(){
     if(this.active==null||document.hidden||document.querySelector('dialog[open]')||
        matchMedia('(pointer: coarse)').matches||document.activeElement!==document.body)return;
@@ -928,25 +1000,7 @@ class Desktop {
       // Focusing only the browser input leaves egui swallowing text.
       if(win.dataset.appId==='wordcraft'&&field?.isConnected&&field.ownerDocument===node.contentDocument&&
           field.matches('input[type=text]')&&win.appView?.focus){
-        // Let the previously hidden native surface render before restoring
-        // the caret. Cancel on a real user move, reload or replacement.
-        const view=win.appView,doc=node.contentDocument,binding=this.windows.find(w=>w.id===this.active)?.launchContext;
-        const turn=Symbol();
-        win.caretReturn=turn;
-        node.focus({preventScroll:true});
-        const cancel=()=>{win.caretReturn=null;};
-        const guard=new AbortController();
-        const opts={capture:true,signal:guard.signal};
-        doc.addEventListener('pointerdown',cancel,opts);
-        document.addEventListener('pointerdown',cancel,opts);
-        requestAnimationFrame(()=>requestAnimationFrame(()=>{
-          guard.abort();
-          if(win.caretReturn!==turn||String(this.active)!==win.dataset.window||!win.isConnected||
-             win.hidden||win.inert||win.appView!==view||document.hidden||document.activeElement!==node||
-             node.contentDocument!==doc||document.querySelector('dialog[open]')||doc.querySelector('dialog[open]')||
-             this.windows.find(w=>w.id===this.active)?.launchContext!==binding)return;
-          view.focus();
-        }));
+        this.restoreWordCraftInput(win,node,field);
         return;
       }
       if(field?.isConnected&&field.ownerDocument===node.contentDocument&&
@@ -956,6 +1010,7 @@ class Desktop {
     }else if(!node.disabled)node.focus({preventScroll:true});
   }
   switchWorkspace(index){
+    this.root.querySelector('.window.focused')?.cancelCaretReturn?.();
     this.closePopups();this.workspaceFocus??=new Map();
     if(this.active!==null)this.workspaceFocus.set(this.current,this.active);
     this.current=index;

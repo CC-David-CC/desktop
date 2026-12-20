@@ -48,6 +48,59 @@ with sync_playwright() as pw:
         page.keyboard.type(value)
         assert target.input_value().endswith(value)
     assert page.evaluate('restores')==1
+    page.evaluate("""()=>{
+      const win=document.querySelector('[data-window="12"]'),doc=win.querySelector('iframe').contentDocument;
+      const canvas=doc.createElement('canvas');
+      canvas.tabIndex=0;
+      doc.body.append(canvas);
+      window.notices=[];
+      window.craftEditors=new WeakMap();
+      window.file={path:'same.docx'};
+      craftEditors.set(d.windows[1],{resource:()=>window.file});
+      window.feedback=message=>notices.push(message);
+      window.delayed=()=>{
+        win.appView={focus(){canvas.focus();return true;}};
+        window.finish=()=>doc.querySelector('input').focus();
+      };
+      delayed();
+    }""")
+    def start_return():
+        page.evaluate('delayed()')
+        text.click()
+        page.locator('#away').click()
+        page.locator('#back').click()
+        page.wait_for_function('document.querySelector("iframe").contentDocument.activeElement.tagName==="CANVAS"')
+    start_return()
+    before=text.input_value()
+    page.keyboard.type('Quickx')
+    page.keyboard.press('Backspace')
+    page.keyboard.type(' 42')
+    page.evaluate('finish()')
+    page.wait_for_timeout(80)
+    assert text.input_value()==before+'Quick 42',text.input_value()
+    assert page.evaluate('notices.length')==0
+    for change in [
+        'd.windows[1].launchContext={}',
+        'window.file={path:"same.docx"}',
+        'd.windows[1].ownerSub="other"',
+        'd.switchWorkspace(1);d.switchWorkspace(0)',
+        'document.querySelectorAll("section")[1].appView={}',
+        'document.getElementById("other").click();document.getElementById("other").focus()',
+        'document.body.appendChild(document.createElement("dialog")).showModal()',
+    ]:
+        start_return()
+        old=text.input_value()
+        page.keyboard.type('stale')
+        page.evaluate('()=>{'+change+';finish()}')
+        page.wait_for_timeout(90)
+        assert text.input_value()==old,change
+        assert page.locator('#other').input_value()==''
+        page.evaluate('()=>{document.querySelector("dialog")?.remove();delete d.windows[1].ownerSub}')
+    print('PASS immediate typing and backspace, rejected new file, owner, workspace, editor, focus and dialog')
+    page.evaluate("""()=>{
+      const win=document.querySelector('[data-window="12"]');
+      win.appView={focus(){restores++;finish()}};
+    }""")
     for change in ['other.focus()', 'd.windows[1].launchContext={}', 'document.querySelector("iframe").remove()']:
         text.click()
         page.locator('#away').click()
