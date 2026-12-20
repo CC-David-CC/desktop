@@ -65,6 +65,7 @@ function editor(id,path,app='wordcraft',account=owner,writer=false) {
       return {path:t.file.path,dirty:false,review:{details:'Insert one word',rows:[],mutation:true}};
     },onInput:(handler,signal)=>t.input.addEventListener('change',handler,{signal})};
   if(writer){
+    if(app==='deckcraft')t.actions=[];
     if(app==='gridcraft'){
       t.actions=[];
       for(const id of craftTools.gridcraft)
@@ -72,7 +73,8 @@ function editor(id,path,app='wordcraft',account=owner,writer=false) {
     }
     bridge.mcp=async(args,signal)=>{
       const command=app+'-mcp';
-      if(app==='gridcraft')check(!control.claimCraftReview(signal,'wordcraft-mcp',args));
+      if(app==='gridcraft'||app==='deckcraft')check(!control.claimCraftReview(signal,'wordcraft-mcp',args));
+      if(app==='deckcraft')check(!control.claimCraftReview(signal,command,{...args,name:'unrelated'}));
       const grant=control.claimCraftReview(signal,command,args);
       check(grant?.writer===t.writer);
       check(!control.claimCraftReview(signal,command,args));
@@ -101,6 +103,31 @@ function editor(id,path,app='wordcraft',account=owner,writer=false) {
         grant.finish();
         return {content:[{type:'text',text:t.text}],isError:false,binding:'private fixture binding'};
       }
+      if(app==='deckcraft'){
+        const {name,arguments:input}=args;
+        check(!Object.hasOwn(input,'window'));
+        t.actions.push(args);
+        const text=data=>({type:'text',text:JSON.stringify(data)});
+        if(name==='save_presentation'){
+          const path=input.path?.slice(11)??t.file.path;
+          check(path);
+          grant.saved();
+          if(path!==t.file.path){
+            t.file={path};
+            window.dispatchEvent(new Event('webos:craft-windows'));
+          }
+          return {status:'saved',savedPath:path,isError:false,content:[text({saved:true,path:'/workspace/'+path})]};
+        }
+        if(name==='set_text'){t.text=input.text;t.version++;}
+        grant.finish();
+        // Exercise the two larger result allowances without rendering an image.
+        if(name==='render_slide'||name==='screenshot'){
+          const data='iVBORw0KGgoA'+'A'.repeat(70000);
+          return {isError:false,content:[{type:'image',mimeType:'image/png',data},text({width:1,height:1,slide:input.slide})]};
+        }
+        if(name==='export')return {isError:false,content:[text({width:1,height:1,slide:input.slide,path:input.path})]};
+        return {isError:false,content:[text({text:t.oversize?'X'.repeat(70000):t.text})]};
+      }
       if(args.name==='save_document'){
         grant.saved();
         return {status:'saved',savedPath:t.file.path,content:[],isError:false};
@@ -113,7 +140,7 @@ function editor(id,path,app='wordcraft',account=owner,writer=false) {
       check(!request.aborted&&session.valid()&&offer.key===bridge.stamp());
       t.writer=session;
     };
-    scope.register({id:'read-document',description:'Read a page'},async(args,{signal})=>{
+    if(app!=='deckcraft')scope.register({id:'read-document',description:'Read a page'},async(args,{signal})=>{
       const grant=control.claimCraftReview(signal,'read-document',args);
       check(grant?.writer===t.writer&&args.scope==='body');
       grant.check();
@@ -130,7 +157,7 @@ function editor(id,path,app='wordcraft',account=owner,writer=false) {
     grant.finish(bridge.stamp(),await bridge.capture());
     return {entityCount:id};
   });
-  scope.register({id:'insert-text',description:'Insert text'}, async(args,{signal})=>{
+  if(app!=='deckcraft')scope.register({id:'insert-text',description:'Insert text'}, async(args,{signal})=>{
     const grant=control.claimCraftReview(signal,'insert-text',args);
     if(writer){
       check(grant?.writer===t.writer);
@@ -151,7 +178,7 @@ function editor(id,path,app='wordcraft',account=owner,writer=false) {
     grant.finish(bridge.stamp(),await bridge.capture());
     return {status:'inserted'};
   });
-  scope.register({id:'private',description:'Unrelated'},()=>{throw Error('unsupported operation')});
+  if(app!=='deckcraft')scope.register({id:'private',description:'Unrelated'},()=>{throw Error('unsupported operation')});
   recordReviewVisibility(desktop,w);
   return t;
 }
@@ -846,6 +873,154 @@ with sync_playwright() as pw:
       }
     }""")
     print('PASS GridCraft MCP creation, exact writer, workspace switch, human edit, shortcuts, cancellation and save adoption')
+    js("""async()=>{
+      const lifetime=new AbortController();
+      const scoped=qcodexDesktop(host,currentSession,{signal:lifetime.signal,notify(){}});
+      const request=name=>Object.freeze({tool:'mcp__deckcraft__'+name,
+        operation:'op_'+crypto.randomUUID().replaceAll('-','')});
+      const current=()=>scoped.state().linked?.link;
+      const fresh=(token=request('new_presentation'))=>scoped.newDeckcraft(signal,token);
+      const invoke=(name,args={},token=request(name),id=current(),cancel=signal)=>
+        scoped.deckcraft(id,name,args,cancel,token);
+      const write=(text,token,id,cancel)=>invoke('set_text',{id:7,text},token,id,cancel);
+      const launch=desktop.launch;
+      applicationIds.DeckCraft='deckcraft';
+      desktopMenu.push({name:'DeckCraft'});
+      switchTo(0,1);
+      const second=editor(57,'Documents/Other.pptx','deckcraft',owner,true);
+      const waiting=editor(58,'Documents/Loading.pptx','deckcraft');
+      const mounted=craftEditors.get(waiting.w);
+      let deck,unexpected=0;
+      try{
+        check(!chatEditor('deckcraft')&&scoped.catalog().some(app=>app.id==='deckcraft'&&app.editor));
+        check(!registry.list().some(item=>item.appId==='deckcraft'));
+        for(const part of [null,'mcp','openWriter']){
+          if(part)mounted[part]=()=>{throw Error('incomplete mount')};
+          const row=scoped.directory(true).find(r=>r.window==='58');
+          check(row.access==='none'&&!row.use&&row.reason==='Editor not ready');
+          check(!scoped.choices().some(r=>r.window==='58'),'incomplete presentation listed for use');
+          await rejected(()=>scoped.share('58',signal));
+          check(!current()&&!craftOwners.has(waiting.w));
+          if(part)delete mounted[part];
+        }
+        const ready=scoped.directory(true).find(r=>r.window==='57');
+        check(ready.access==='read-write'&&ready.use&&ready.path==='Documents/Other.pptx');
+        second.version++;
+        await rejected(()=>ready.use(signal));
+        const forbidden=()=>{unexpected++;throw Error('unexpected launch')};
+        desktop.launch=forbidden;
+        await rejected(fresh);
+        scoped.model('deck','choice',{limit:{check:()=>({folder:'South'})}});
+        await rejected(fresh);
+        scoped.model('deck','new',{limit:{check:()=>({ordinary:true})}});
+        desktop.launch=()=>second.w;
+        await rejected(fresh);
+        desktop.launch=app=>{
+          check(app==='deckcraft'&&!deck);
+          deck=editor(56,null,app,owner,true);
+          return deck.w;
+        };
+        const create=request('new_presentation'),opened=await fresh(create);
+        desktop.launch=forbidden;
+        check(opened.app==='deckcraft'&&opened.linked&&opened.window==='56'&&opened.status==='Ready');
+        const linked=scoped.state().linked;
+        check(linked.separateCursor&&linked.path==='Untitled'&&scoped.tools(current()).length===0);
+        check(scoped.directory().some(r=>r.window==='56'&&r.linked&&r.access==='read-write'));
+        await rejected(fresh);
+        await rejected(()=>scoped.share('57',signal));
+        await rejected(()=>scoped.gridcraft(current(),'get_cell',{cell:'A1'},signal,
+          Object.freeze({...request('get_cell'),tool:'mcp__gridcraft__get_cell'})));
+        await rejected(()=>write('wrong tool',request('inspect_document')));
+        await rejected(()=>write('unfrozen',{...request('set_text')}));
+        for(const extra of [{doc:56},{window:56},{window:57}])
+          await rejected(()=>invoke('set_text',{id:7,text:'wrong window',...extra}));
+        const spent=request('set_text');
+        await rejected(()=>write('stale',spent,'other'));
+        await rejected(()=>write('retry',spent));
+        for(const id of ['deckcraft-mcp','slide.notes','edit.undo','deck-history','grid-history','insert-text'])
+          await rejected(()=>scoped.run(current(),id,{},signal));
+        check(!deck.actions.length&&!second.actions.length);
+
+        const token=request('set_text'),first=current();
+        await write('Initial',token);
+        await rejected(()=>write('replay',token));
+        check(deck.text==='Initial'&&deck.actions.length===1);
+        const hold=async(text,cancel)=>{
+          const wait=deck.waiting=arm();
+          wait.started=arm();
+          const pending=write(text,undefined,current(),cancel).then(value=>({value}),e=>({error:e.message}));
+          await Promise.race([wait.started.promise,pending]);
+          check(wait.entered&&scoped.state().busy);
+          return ()=>{deck.waiting=null;wait.release();return pending;};
+        };
+        second.w.workspace=1;
+        let finish=await hold('Background');
+        switchTo(1,57);
+        await rejected(()=>write('overlap'));
+        check(!(await finish()).error&&deck.text==='Background'&&current()===first);
+        check(desktop.current===1&&desktop.active===57&&!second.actions.length);
+        switchTo(0,56);
+        finish=await hold('stale');
+        deck.text='Human';deck.version++;deck.changed=true;
+        deck.input.dispatchEvent(new Event('change'));
+        const changed=(await finish()).value;
+        check(changed.applied===false&&changed.status==='document-changed'&&changed.link===current());
+        check(current()!==first&&deck.text==='Human'&&!changed.current);
+        await rejected(()=>write('old',request('set_text'),first));
+        check(JSON.parse((await invoke('inspect_document')).content[0].text).text==='Human');
+        for(const [name,args] of [['render_slide',{slide:0}],['screenshot',{}]]){
+          const result=await invoke(name,args);
+          check(!result.isError&&result.content[0].type==='image'&&result.content[0].data.length>65536);
+        }
+        deck.oversize=true;
+        check((await invoke('inspect_slide',{index:0})).isError===true);
+        deck.oversize=false;
+        const png='/workspace/Documents/First.png';
+        const exported=await invoke('export',{slide:0,path:png});
+        check(JSON.parse(exported.content[0].text).path===png&&current()===changed.link);
+        const controller=new AbortController(),prior=current();
+        finish=await hold('cancelled',controller.signal);
+        controller.abort();
+        check((await finish()).error&&current()&&current()!==prior&&deck.text==='Human');
+        await rejected(()=>write('old link',request('set_text'),prior));
+
+        const path='Documents/Review.pptx';
+        const saved=await invoke('save_presentation',{path:'/workspace/'+path});
+        check(saved.status==='saved'&&saved.savedPath===path&&!current()&&!craftOwners.has(deck.w));
+        await rejected(()=>fresh(create));
+        check(!unexpected,'a refused request attempted a launch');
+        const join=async()=>{
+          const row=scoped.directory(true).find(r=>r.window==='56');
+          check(row.path===path&&row.access==='read-write');
+          await row.use(signal);
+          check(current());
+        };
+        await join();
+        const retained=current();
+        check((await invoke('save_presentation')).savedPath===path&&current()===retained);
+        for(const reason of ['replace','move','thread','stop']){
+          if(!current())await join();
+          finish=await hold('too late');
+          if(reason==='replace')deck.file={path};
+          if(reason==='move')deck.w.workspace=1;
+          if(reason==='thread')scoped.model('other','resume');
+          if(reason==='stop')scoped.stop();
+          switchTo(1,57);
+          deck.w.workspace=0;
+          switchTo(0,1);
+          check((await finish()).error&&!current()&&deck.text==='Human'&&!second.actions.length,reason);
+        }
+      }finally{
+        scoped.stop();lifetime.abort();desktop.launch=launch;
+        desktopMenu.pop();delete applicationIds.DeckCraft;
+        for(const item of [deck,second,waiting])if(item){
+          item.dispose();item.node.remove();
+          desktop.windows=desktop.windows.filter(w=>w!==item.w);
+        }
+        switchTo(0,1);
+      }
+    }""")
+    print('PASS DeckCraft MCP writer availability, exact link, separate cursor, no aliases, pictures, cancellation and save adoption')
     # This copy of the adapter gets a controlled Files inventory. Both locations
     # have the same content hash and separate account revision identities.
     js("""async()=>{

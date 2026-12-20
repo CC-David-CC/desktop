@@ -898,7 +898,7 @@ class Desktop {
   // selection, transfer a command or steal focus on a background event.
   trackWorkspaceInput(w,win){
     const terminal=['terminal','terminal-arm64','qcodex'].includes(w.app);
-    if(!terminal&&!['wordcraft','gridcraft','pdfcraft','cadcraft'].includes(w.app))return;
+    if(!terminal&&!['wordcraft','gridcraft','deckcraft','pdfcraft','cadcraft'].includes(w.app))return;
     const visible=()=>win.isConnected&&!win.hidden&&!win.inert&&!w.minimized&&!w.rolled&&
       this.current===w.workspace&&this.windows.includes(w)&&accountWindow(w)&&
       !document.hidden&&!document.querySelector('dialog[open]');
@@ -1504,7 +1504,7 @@ class Desktop {
     // A delayed tool request must not disturb a different foreground app.
     const fromFiles=app==='text'&&source?.app==='files'&&this.active===source.id&&
       this.windows.includes(source)&&source.workspace===this.current&&!source.minimized&&!source.rolled&&accountWindow(source);
-    const companion=(app==='wordcraft'||app==='gridcraft')&&beside?.app==='qcodex'&&typeof claimEditorCompanion==='function'&&
+    const companion=['wordcraft','gridcraft','deckcraft'].includes(app)&&beside?.app==='qcodex'&&typeof claimEditorCompanion==='function'&&
       claimEditorCompanion(source,this,beside,app);
     const background=companion&&(beside.workspace!==this.current||beside.id!==this.active);
     if(beside&&(!companion&&((this.active!==beside.id&&!fromFiles)||beside.workspace!==this.current)||
