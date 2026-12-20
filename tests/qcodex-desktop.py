@@ -67,6 +67,7 @@ function editor(id,path,app='wordcraft',account=owner,writer=false) {
   if(writer){
     if(app==='pdfcraft'){t.actions=[];t.angles=[0,0,0];t.copies=[];}
     if(app==='deckcraft')t.actions=[];
+    if(app==='solidcraft'){t.actions=[];t.distance=0;t.saved=[];}
     if(app==='gridcraft'){
       t.actions=[];
       for(const id of craftTools.gridcraft)
@@ -74,8 +75,8 @@ function editor(id,path,app='wordcraft',account=owner,writer=false) {
     }
     bridge.mcp=async(args,signal)=>{
       const command=app+'-mcp';
-      if(['gridcraft','deckcraft','pdfcraft'].includes(app))check(!control.claimCraftReview(signal,'wordcraft-mcp',args));
-      if(app==='deckcraft'||app==='pdfcraft')check(!control.claimCraftReview(signal,command,{...args,name:'unrelated'}));
+      if(['gridcraft','deckcraft','pdfcraft','solidcraft'].includes(app))check(!control.claimCraftReview(signal,'wordcraft-mcp',args));
+      if(app==='deckcraft'||app==='pdfcraft'||app==='solidcraft')check(!control.claimCraftReview(signal,command,{...args,name:'unrelated'}));
       const grant=control.claimCraftReview(signal,command,args);
       check(grant?.writer===t.writer);
       check(!control.claimCraftReview(signal,command,args));
@@ -129,6 +130,29 @@ function editor(id,path,app='wordcraft',account=owner,writer=false) {
         if(name==='export')return {isError:false,content:[text({width:1,height:1,slide:input.slide,path:input.path})]};
         return {isError:false,content:[text({text:t.oversize?'X'.repeat(70000):t.text})]};
       }
+      if(app==='solidcraft'){
+        const {name,arguments:input}=args;
+        check(!Object.hasOwn(input,'window'));
+        t.actions.push(args);
+        const done=value=>({isError:false,content:[{type:'text',text:JSON.stringify(value)}]});
+        if(name==='save'){
+          const path=input.path??t.file.path;
+          check(path&&path.endsWith('.sc')&&!path.startsWith('/'));
+          grant.saved();
+          t.saved.push({path,distance:t.distance});
+          if(t.file.path!==path){
+            t.file={path};
+            window.dispatchEvent(new Event('webos:craft-windows'));
+          }
+          return {...done({path}),status:'saved',savedPath:path};
+        }
+        if(name==='execute'){
+          check(input.command==='solid.extrude'&&input.params.distance>0);
+          t.distance=input.params.distance;t.version++;
+        }
+        grant.finish();
+        return done({distance:t.distance});
+      }
       if(app==='pdfcraft'){
         const {name,arguments:input}=args;
         check(!Object.hasOwn(input,'window'));
@@ -170,7 +194,7 @@ function editor(id,path,app='wordcraft',account=owner,writer=false) {
       check(!request.aborted&&session.valid()&&offer.key===bridge.stamp());
       t.writer=session;
     };
-    if(app!=='deckcraft'&&app!=='pdfcraft')scope.register({id:'read-document',description:'Read a page'},async(args,{signal})=>{
+    if(app!=='deckcraft'&&app!=='pdfcraft'&&app!=='solidcraft')scope.register({id:'read-document',description:'Read a page'},async(args,{signal})=>{
       const grant=control.claimCraftReview(signal,'read-document',args);
       check(grant?.writer===t.writer&&args.scope==='body');
       grant.check();
@@ -187,7 +211,7 @@ function editor(id,path,app='wordcraft',account=owner,writer=false) {
     grant.finish(bridge.stamp(),await bridge.capture());
     return {entityCount:id};
   });
-  if(app!=='deckcraft'&&app!=='pdfcraft')scope.register({id:'insert-text',description:'Insert text'}, async(args,{signal})=>{
+  if(app!=='deckcraft'&&app!=='pdfcraft'&&app!=='solidcraft')scope.register({id:'insert-text',description:'Insert text'}, async(args,{signal})=>{
     const grant=control.claimCraftReview(signal,'insert-text',args);
     if(writer){
       check(grant?.writer===t.writer);
@@ -208,7 +232,7 @@ function editor(id,path,app='wordcraft',account=owner,writer=false) {
     grant.finish(bridge.stamp(),await bridge.capture());
     return {status:'inserted'};
   });
-  if(app!=='deckcraft'&&app!=='pdfcraft')scope.register({id:'private',description:'Unrelated'},()=>{throw Error('unsupported operation')});
+  if(app!=='deckcraft'&&app!=='pdfcraft'&&app!=='solidcraft')scope.register({id:'private',description:'Unrelated'},()=>{throw Error('unsupported operation')});
   recordReviewVisibility(desktop,w);
   return t;
 }
@@ -1200,6 +1224,162 @@ with sync_playwright() as pw:
       }
     }""")
     print('PASS PdfCraft MCP shared view, one-use grants, exact PDF, separate copy, shell controls, images and staleness')
+    js("""async()=>{
+      const lifetime=new AbortController();
+      const scoped=qcodexDesktop(host,currentSession,{signal:lifetime.signal,notify(){}});
+      const request=name=>Object.freeze({tool:'mcp__solidcraft__'+name,
+        operation:'op_'+crypto.randomUUID().replaceAll('-','')});
+      const current=()=>scoped.state().linked?.link;
+      const fresh=(token=request('new_design'))=>scoped.newSolidcraft(signal,token);
+      const invoke=(name,args={},token=request(name),id=current(),cancel=signal)=>
+        scoped.solidcraft(id,name,args,cancel,token);
+      const extrude=distance=>({command:'solid.extrude',params:{distance}});
+      const write=(distance,token,id,cancel)=>invoke('execute',extrude(distance),token,id,cancel);
+      const contents=reply=>JSON.parse(reply.content[0].text);
+      const row=id=>scoped.directory(true).find(r=>r.window===String(id));
+      const launch=desktop.launch,source='Documents/Plate.sc',copy='Documents/Plate copy.sc';
+      applicationIds.SolidCraft='solidcraft';
+      desktopMenu.push({name:'SolidCraft'});
+      switchTo(0,1);
+      const second=editor(92,'Documents/Other.sc','solidcraft',owner,true);
+      const waiting=editor(93,'Documents/Offline.sc','solidcraft');
+      const partial=craftEditors.get(waiting.w);
+      const field=make('textarea');
+      let part,unexpected=0;
+      try{
+        check(!chatEditor('solidcraft')&&scoped.catalog().some(app=>app.id==='solidcraft'&&app.editor));
+        check(!registry.list().some(entry=>entry.appId==='solidcraft'));
+        for(const method of [null,'mcp','openWriter']){
+          if(method)partial[method]=()=>{throw Error('incomplete part')};
+          check(row(93).access==='none'&&!row(93).use);
+          check(!scoped.choices().some(r=>r.window==='93'));
+          await rejected(()=>scoped.share('93',signal));
+          check(!current()&&!craftOwners.has(waiting.w));
+          if(method)delete partial[method];
+        }
+        const stale=row(92);
+        check(stale.access==='read-write'&&stale.path==='Documents/Other.sc');
+        second.version++;
+        await rejected(()=>stale.use(signal));
+        const forbidden=()=>{unexpected++;throw Error('unexpected launch')};
+        desktop.launch=forbidden;
+        await rejected(fresh);
+        scoped.model('solid','choice',{limit:{check:()=>({folder:'South'})}});
+        await rejected(fresh);
+        scoped.model('solid','first',{limit:{check:()=>({ordinary:true})}});
+        desktop.launch=()=>second.w;
+        await rejected(fresh);
+        desktop.launch=app=>{
+          check(app==='solidcraft'&&!part);
+          part=editor(91,null,app,owner,true);
+          return part.w;
+        };
+        const create=request('new_design'),opened=await fresh(create);
+        desktop.launch=forbidden;
+        check(opened.linked&&opened.app==='solidcraft'&&opened.status==='Ready'&&opened.window==='91');
+        const linked=scoped.state().linked,first=current();
+        check(linked.sharedView&&!linked.separateCursor&&linked.path==='Untitled'&&first);
+        check(row(91).linked&&row(91).access==='read-write'&&!row(92).use&&scoped.tools(first).length===0);
+        check(!registry.list().some(entry=>entry.appId==='solidcraft'));
+        await rejected(fresh);
+        await rejected(()=>scoped.share('92',signal));
+        await rejected(()=>scoped.deckcraft(first,'inspect_document',{},signal,
+          Object.freeze({...request('inspect_document'),tool:'mcp__deckcraft__inspect_document'})));
+        await rejected(()=>write(1,request('measure')));
+        await rejected(()=>write(1,{...request('execute')}));
+        for(const extra of [{doc:91},{window:91},{window:92}])
+          await rejected(()=>invoke('execute',{...extrude(1),...extra}));
+        const spent=request('execute');
+        await rejected(()=>write(1,spent,'wrong'));
+        await rejected(()=>write(1,spent));
+        for(const id of ['solidcraft-mcp','execute','inspect_design','save','edit.undo','undo','redo','cad-history'])
+          await rejected(()=>scoped.run(first,id,{},signal));
+        await scoped.history('undo',new Event('click'));
+        check(!part.actions.length&&!second.actions.length&&current()===first);
+        check(contents(await invoke('inspect_design')).distance===0);
+        const token=request('execute');
+        await write(8,token);
+        await rejected(()=>write(20,token));
+        check(contents(await invoke('measure')).distance===8&&part.actions.length===3);
+        const hold=async(distance,cancel)=>{
+          const wait=part.waiting=arm();
+          wait.started=arm();
+          const pending=write(distance,undefined,current(),cancel).then(value=>({value}),e=>({error:e.message}));
+          await Promise.race([wait.started.promise,pending]);
+          check(wait.entered&&scoped.state().busy);
+          return ()=>{part.waiting=null;wait.release();return pending;};
+        };
+        second.w.workspace=1;
+        let finish=await hold(10);
+        switchTo(1,92);
+        second.node.append(field);
+        field.value='Width 32';field.focus();field.setSelectionRange(6,8);
+        await rejected(()=>write(15));
+        check(!(await finish()).error&&part.distance===10&&current()===first);
+        check(desktop.active===92&&desktop.current===1&&!second.actions.length);
+        check(document.activeElement===field&&field.value==='Width 32'&&field.selectionStart===6&&field.selectionEnd===8);
+        field.remove();
+        switchTo(0,91);
+        finish=await hold(11);
+        part.distance=12;part.version++;part.changed=true;
+        part.input.dispatchEvent(new Event('change'));
+        const changed=(await finish()).value;
+        check(changed.applied===false&&changed.status==='document-changed'&&changed.link===current());
+        check(current()&&current()!==first&&part.distance===12&&!changed.current);
+        await rejected(()=>write(14,request('execute'),first));
+        check(contents(await invoke('inspect_design')).distance===12);
+        const controller=new AbortController(),prior=current();
+        finish=await hold(13,controller.signal);
+        controller.abort();
+        check((await finish()).error&&current()&&current()!==prior&&part.distance===12);
+
+        const join=async path=>{
+          const choice=row(91);
+          check(choice.path===path&&choice.access==='read-write'&&choice.use);
+          await choice.use(signal);
+          check(current()&&scoped.state().linked.sharedView);
+          check(contents(await invoke('inspect_design')).distance===part.distance);
+        };
+        const save=async(path,args)=>{
+          const id=current(),receipt=request('save');
+          const answer=await invoke('save',args,receipt,id);
+          check(!answer.isError&&answer.status==='saved'&&answer.savedPath===path&&contents(answer).path===path);
+          check(!current()&&!craftOwners.has(part.w)&&part.file.path===path);
+          await rejected(()=>invoke('save',args,receipt,id));
+          await rejected(()=>write(15,request('execute'),id));
+          await rejected(()=>fresh(create));
+        };
+        await save(source,{path:source});
+        await join(source);
+        await save(source,{});
+        await join(source);
+        await write(14);
+        await save(copy,{path:copy});
+        check(part.saved.length===3&&part.saved[0].distance===12&&part.saved[1].distance===12&&part.saved[2].distance===14);
+        check(!unexpected,'a refused action attempted to launch a design');
+        for(const reason of ['replace','move','thread','stop']){
+          if(!current())await join(copy);
+          finish=await hold(15);
+          if(reason==='replace')part.file={path:copy};
+          if(reason==='move')part.w.workspace=1;
+          if(reason==='thread')scoped.model('other','resume');
+          if(reason==='stop')scoped.stop();
+          switchTo(1,92);
+          part.w.workspace=0;
+          switchTo(0,1);
+          check((await finish()).error&&!current()&&part.distance===14&&!second.actions.length,reason);
+        }
+      }finally{
+        scoped.stop();lifetime.abort();desktop.launch=launch;
+        desktopMenu.pop();delete applicationIds.SolidCraft;
+        for(const item of [part,second,waiting])if(item){
+          item.dispose();item.node.remove();
+          desktop.windows=desktop.windows.filter(w=>w!==item.w);
+        }
+        switchTo(0,1);
+      }
+    }""")
+    print('PASS SolidCraft exact private writer, input focus, stale design, cancellation and retirement after each save')
     # This copy of the adapter gets a controlled Files inventory. Both locations
     # have the same content hash and separate account revision identities.
     js("""async()=>{
