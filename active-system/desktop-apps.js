@@ -2330,7 +2330,9 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   }
   function offerDocuments(rows,name,views,workspace){
     dismissDocuments();
-    const options=locationOptions(rows);
+    // The immutable public labels also identify the exact offer. No file
+    // revisions, editor references or callbacks are exposed in the result.
+    const options=Object.freeze(locationOptions(rows).map(row=>Object.freeze(row)));
     const offer=locations={workspace,thread,turn,rows,name,views,display:{options}};
     offer.display.choose=async(index,event)=>{
       if(offer!==locations||!event?.isTrusted||!foreground()||!options[index]||operation)return;
@@ -2419,7 +2421,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       if(!pick&&!explicitPath&&rows.length!==1){
         const offer=offerDocuments(rows,query.name,views,workspace);
         return {answer:{status:'Choose a document location',
-          ...(listedWindow?{}:{choices:offer.options.map(({path,folder})=>({path,folder}))}),
+          ...(listedWindow?{}:{choices:offer.options}),
           next:'Ask which location and stop. Select one above the terminal or reply with exactly one displayed location.'}};
       }
       // Keep the chooser available for a manual pick. A missing sibling,
