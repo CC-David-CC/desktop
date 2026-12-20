@@ -3429,11 +3429,24 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     if(!ownWindow(w))stale();
     return {window:String(w.id),app:w.app,...layoutState(w),focused:w.id===desktop.active&&w.workspace===desktop.current};
   }
+  // Mixed releases can have new Desktop controls alongside older app bundles.
+  // Limit discovery to the editors packaged with this viewer. The full builder
+  // ships them together and older profiles have no list. Keep document and
+  // session checks in the handlers for every supported editor.
+  const editors=typeof viewerProfile==='undefined'?undefined:viewerProfile?.qcodexEditors;
+  const hasEditor=id=>editors===undefined||(Array.isArray(editors)&&editors.includes(id));
   return Object.freeze({windowCommands,manageWindow,catalog,choices,directory,state,open,share,release,run,tools,history,model,stop,view,
-    newWordcraft,wordcraft,newGridcraft,gridcraft,newDeckcraft,deckcraft,pdfcraft,newSolidcraft,solidcraft,newPhotocraft,photocraft,newCadcraft,cadcraft,newOpencadstudio,opencadstudio,
+    ...(hasEditor('wordcraft')?{newWordcraft,wordcraft}:{}),
+    ...(hasEditor('gridcraft')?{newGridcraft,gridcraft}:{}),
+    ...(hasEditor('deckcraft')?{newDeckcraft,deckcraft}:{}),
+    ...(hasEditor('pdfcraft')?{pdfcraft}:{}),
+    ...(hasEditor('solidcraft')?{newSolidcraft,solidcraft}:{}),
+    ...(hasEditor('photocraft')?{newPhotocraft,photocraft}:{}),
+    ...(hasEditor('cadcraft')?{newCadcraft,cadcraft}:{}),
+    ...(hasEditor('opencadstudio')?{newOpencadstudio,opencadstudio}:{}),
     ...(supportsAudio?{convertAudio}:{}),
-    ...(supportsArtwork&&typeof documents?.flipPhotoCopy==='function'?{flipPhoto:(...args)=>flipArtwork('photocraft',...args)}:{}),
-    ...(supportsArtwork&&typeof documents?.flipVectorCopy==='function'?{flipVector:(...args)=>flipArtwork('vectorcraft',...args)}:{}),
+    ...(hasEditor('photocraft')&&supportsArtwork&&typeof documents?.flipPhotoCopy==='function'?{flipPhoto:(...args)=>flipArtwork('photocraft',...args)}:{}),
+    ...(hasEditor('vectorcraft')&&supportsArtwork&&typeof documents?.flipVectorCopy==='function'?{flipVector:(...args)=>flipArtwork('vectorcraft',...args)}:{}),
     weather,cancelForecast,dismissPlaces,...(documents?{openDocument,beginFileInput,dismissDocuments,leaveModel}:{})});
 }
 
