@@ -25,6 +25,8 @@ const textButton=button,accountWindow=()=>true,accountApp=()=>null,signedInSubje
 const displayedWindowTitle=w=>w.app,appIcon=()=>make('span'),applyScreenKeyboardPolicy=()=>{};
 const previewApps=new Set(),pendingWebUI=null,hitboxes=false,desktopMenu=[],applicationDisplayNames={};
 const panelPins=null,availableApplication=()=>true;
+window.owner='member';
+const workspaceOwner=()=>window.owner;
 const resolution=[1366,810],windowRect=w=>({x:w.x,y:w.y,w:w.w,h:w.h});
 const d=window.d=Object.assign(Object.create(Desktop.prototype),{
   root:$('main'),active:1,current:0,config:{workspaceCount:2},initialPins:[],scaleFactor:1,
@@ -83,6 +85,8 @@ with sync_playwright() as pw:
         page = browser.new_page(viewport={'width': 1366, 'height': 810})
         errors = []
         prepare(page, errors)
+        # Signed ARM64 connects its program controls after the field mounts.
+        page.evaluate("d.windows[0].ownerSub=window.owner")
         keyboard = page.keyboard
         files = page.locator('[data-window="2"]')
         field = files.locator('input')
@@ -168,14 +172,16 @@ with sync_playwright() as pw:
             page.evaluate("document.querySelector('dialog').showModal();d.restoreWorkspaceInput()")
             assert page.evaluate("document.activeElement.closest('dialog')!==null")
             page.evaluate("document.querySelector('dialog').close()")
-            for prop in ('owner', 'view'):
+            for prop in ('owner', 'view', 'account'):
                 win.evaluate('''(el,prop)=>{
                   const w=d.windows.find(w=>w.id===d.active);
+                  const original=w.ownerSub;
                   document.activeElement.blur();
                   if(prop==='owner')w.ownerSub='other';
+                  else if(prop==='account')window.owner='other';
                   else el.appView={};
                   d.restoreWorkspaceInput();
-                  delete w.ownerSub;delete el.appView;
+                  w.ownerSub=original;window.owner='member';delete el.appView;
                 }''', prop)
                 assert page.evaluate('document.activeElement===document.body'), prop
             shell.evaluate('e=>{e.replaceWith(e.cloneNode());document.activeElement.blur();d.restoreWorkspaceInput()}')

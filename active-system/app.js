@@ -909,9 +909,12 @@ class Desktop {
         const input=win.querySelector('textarea.terminal-input');
         if(!input)return;
         mounted.disconnect();
-        const owner=w.ownerSub,view=win.appView;
+        // Signed ARM64 registers its program controls after Linux starts.
+        // Only that initial binding can add the existing workspace owner.
+        const owner=workspaceOwner(),bound=w.ownerSub,view=win.appView;
         win.shellInput=input;
-        win.ownsShell=()=>this.active===w.id&&owner===w.ownerSub&&view===win.appView&&visible();
+        win.ownsShell=()=>this.active===w.id&&view===win.appView&&owner===workspaceOwner()&&
+          (bound===w.ownerSub||(w.app==='terminal-arm64'&&bound==null&&owner&&w.ownerSub===owner))&&visible();
         input.inert=this.active!==w.id;
       });
       mounted.observe(win,{childList:true,subtree:true});
