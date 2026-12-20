@@ -144,3 +144,13 @@ the editable project. Undo in the editor changes that draft only.
 
 The Chromium fixture exercised the real Desktop launch method, native
 editor and Files controller with synthetic storage and model events.
+
+## Opening a VectorCraft copy from QCodex
+
+The launcher uses a separate window in the requesting workspace for
+a horizontal SVG copy. The import and export belong to that window.
+Changing workspace leaves the active workspace alone. A draft open in
+another window remains independent. Desktop passes the editor a
+single-use operation. Closure, cancellation, an account change or lost
+access prevents further work. Undo in the editor affects the project.
+It leaves the separate SVG in Files intact.

@@ -1504,7 +1504,7 @@ class Desktop {
     // A delayed tool request must not disturb a different foreground app.
     const fromFiles=app==='text'&&source?.app==='files'&&this.active===source.id&&
       this.windows.includes(source)&&source.workspace===this.current&&!source.minimized&&!source.rolled&&accountWindow(source);
-    const companion=['wordcraft','gridcraft','deckcraft','pdfcraft','solidcraft','photocraft'].includes(app)&&beside?.app==='qcodex'&&typeof claimEditorCompanion==='function'&&
+    const companion=['wordcraft','gridcraft','deckcraft','pdfcraft','solidcraft','photocraft','vectorcraft'].includes(app)&&beside?.app==='qcodex'&&typeof claimEditorCompanion==='function'&&
       claimEditorCompanion(source,this,beside,app);
     const background=companion&&(beside.workspace!==this.current||beside.id!==this.active);
     if(beside&&(!companion&&((this.active!==beside.id&&!fromFiles)||beside.workspace!==this.current)||

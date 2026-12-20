@@ -83,16 +83,16 @@ test('delayed requests never displace a new foreground app',()=>{
   assert.equal(chat.w,1295);
 });
 
-test('only an authorized PhotoCraft copy can launch in the original workspace without taking focus',()=>{
+for(const application of ['photocraft','vectorcraft'])test('only an authorized '+application+' copy can launch in the original workspace without taking focus',()=>{
   const desk=setup();
   const source=desk.launch('qcodex');
   const workspace=source.workspace;
   desk.current=2;
   const other=desk.launch('files');
   const before={...other};
-  const ticket={app:'photocraft',source,desk};
-  assert.equal(desk.launch('photocraft','Draft',undefined,source),null);
-  const copy=desk.launch('photocraft','Draft',undefined,source,ticket);
+  const ticket={app:application,source,desk};
+  assert.equal(desk.launch(application,'Draft',undefined,source),null);
+  const copy=desk.launch(application,'Draft',undefined,source,ticket);
   assert.equal(copy.workspace,workspace);
   assert.equal(copy.ownerSub,source.ownerSub);
   assert.equal(desk.current,2);

@@ -75,8 +75,8 @@ function publicAppContent(id,desktop,w){
       }
       if(!placeholder.isConnected||desktop&&!desktop.windows.includes(w))return;
       const host=publicAppHost(desktop,w,id);
-      if(id==='photocraft'&&photoCopies.has(w)){
-        host.photoCopy=photoCopies.get(w);
+      if(['photocraft','vectorcraft'].includes(id)&&photoCopies.get(w)?.app===id){
+        host[id==='vectorcraft'?'vectorCopy':'photoCopy']=photoCopies.get(w);
         photoCopies.delete(w);
       }
       if(isCraftApp(id)&&session?.public?.kind==='registered'&&session===currentSession)
@@ -1098,7 +1098,7 @@ const craftNames={wordcraft:'WordCraft',gridcraft:'GridCraft',deckcraft:'DeckCra
 const editorReturns=new WeakMap();
 function editorReturn(host,w,signal){
   const {desktop}=host;
-  if(!desktop.singleApp||!desktop.windows?.includes(w)||(!isCraftApp(w.app)&&w.app!=='photocraft'))return;
+  if(!desktop.singleApp||!desktop.windows?.includes(w)||(!isCraftApp(w.app)&&!['photocraft','vectorcraft'].includes(w.app)))return;
   const node=desktop.root.querySelector('[data-window="'+w.id+'"]');
   if(!node)return;
   // Only the most recent foreground chat may offer a return shortcut.
@@ -2190,7 +2190,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     }
     // Follow-up requests in one turn cannot override its named recording.
     if(pick?.recording&&!recording)recording=pick.recording;
-    if(pick?.photo&&!photo)photo=pick.photo;
+    if(!photo&&(pick?.photo||pick?.vector))photo=pick.vector?{app:'vectorcraft',...pick.vector}:{app:'photocraft',...pick.photo};
     // A literal reply narrows automatic opens. A retry or a new goal
     // turn is not a fresh human request for a different document.
     if(pick&&Object.hasOwn(pick,'limit'))limit=pick.limit;
@@ -2795,10 +2795,10 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   const supportsAudio=typeof documents?.convertRecording==='function'&&
     typeof host.tools?.createFFmpeg==='function'&&typeof host.storage.mirrorFileContext==='function'&&
     typeof host.storage.accountFileContext==='function';
-  const supportsPhoto=typeof documents?.flipPhotoCopy==='function'&&
+  const supportsArtwork=
     typeof host.storage.mirrorFileContext==='function'&&typeof host.storage.accountFileContext==='function';
-  async function flipPhoto(file,output,cancel,request){
-    takeWriterRequest(request,'photocraft','flip_copy',cancel);
+  async function flipArtwork(app,file,output,cancel,request){
+    takeWriterRequest(request,app,'flip_copy',cancel);
     const expected=photo;
     photo={};
     function match(pair){
@@ -2806,11 +2806,11 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
         throw Object.assign(Error('Name the photo and copy.'),{code:'invalid_input'});
     }
     match(expected);
-    if(!limit)documentError();
+    if(!limit||expected.app!==app)documentError();
     const target=requestedTarget(cancel);
-    if(!target.ordinary){match(target.photo);selectionOnly=false;}
+    if(!target.ordinary){match(app==='photocraft'?target.photo:target.vector);selectionOnly=false;}
     if(selectionOnly||locations||placeChoices)documentError();
-    return saveBrowserCopy(file,output,cancel,true);
+    return saveBrowserCopy(file,output,cancel,app);
   }
   async function convertAudio(file,output,cancel,request){
     takeWriterRequest(request,'files','convert_audio',cancel);
@@ -2828,13 +2828,14 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       if(!target.ordinary){match(target.audio);selectionOnly=false;}
     }
     if(selectionOnly||locations||placeChoices)documentError();
-    return saveBrowserCopy(file,output,cancel,false);
+    return saveBrowserCopy(file,output,cancel,null);
   }
   function saveBrowserCopy(file,output,cancel,image){
+    const vector=image==='vectorcraft',editor=vector?'VectorCraft':'PhotoCraft';
     const workspace=source.workspace,epoch=documentEpoch;
     let copyWindow,verifyExport;
     const active=()=>usingModel&&home(workspace)&&epoch===documentEpoch&&apps().has('files')&&
-      (!image||apps().has('photocraft')&&(!copyWindow||here(copyWindow,workspace)&&copyWindow.app==='photocraft'));
+      (!image||apps().has(image)&&(!copyWindow||here(copyWindow,workspace)&&copyWindow.app===image));
     return exclusive(cancel,async(signal,guard)=>{
       const account=await host.storage.accountFileContext();
       let mirror;
@@ -2857,17 +2858,17 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
         check();
         if(copyWindow)stale();
         const prior=new Set(desktop.windows),ticket=Object.freeze({});
-        editorCompanions.set(ticket,{app:'photocraft',desktop,source,valid:()=>!signal.aborted&&active()});
+        editorCompanions.set(ticket,{app:image,desktop,source,valid:()=>!signal.aborted&&active()});
         try{
-          copyWindow=desktop.launch('photocraft',name+' — PhotoCraft (copy)',undefined,source,ticket);
+          copyWindow=desktop.launch(image,name+' — '+editor+' (copy)',undefined,source,ticket);
         }finally{editorCompanions.delete(ticket);}
-        if(!copyWindow||prior.has(copyWindow)||copyWindow.app!=='photocraft'||copyWindow.launchContext||
+        if(!copyWindow||prior.has(copyWindow)||copyWindow.app!==image||copyWindow.launchContext||
            copyWindow.ownerSub&&copyWindow.ownerSub!==owner)stale();
         copyWindow.ownerSub=owner;
         check();
         const w=copyWindow;
         editorReturn(host,w,lifetime);
-        notice='Flipping a copy in PhotoCraft…';
+        notice='Flipping a copy in '+editor+'…';
         notify();
         return new Promise((resolve,reject)=>{
           let done=false,claimed=false;
@@ -2876,12 +2877,12 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
             done=true;
             photoCopies.delete(w);
             clearInterval(watch);
-            reject(Error('PhotoCraft could not confirm the copy.'));
+            reject(Error(editor+' could not confirm the copy.'));
           }
           const watch=setInterval(()=>{if(!active())fail();},250);
           signal.addEventListener('abort',fail,{once:true});
           photoCopies.set(w,Object.freeze({
-            owner,signal,fail,
+            app:image,owner,signal,fail,
             // Keep this guard independent of verifyExport to avoid recursion.
             check:()=>{guard();if(!account.valid()||account.owner!==owner)stale();},
             read(){
@@ -2890,24 +2891,25 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
               claimed=true;
               return {name,bytes};
             },
-            complete({bytes,width,height,valid}){
+            complete({bytes,width,height,objects,valid}){
               if(done||!claimed||typeof valid!=='function'||!valid())return fail();
               check();
               done=true;
               clearInterval(watch);
               verifyExport=valid;
-              resolve({bytes,width,height});
+              resolve({bytes,width,height,...(vector&&{objects})});
             }
           }));
         });
       }
       let saved;
       try{
-        saved=image ? await documents.flipPhotoCopy({...options,editPhoto}) :
+        saved=vector ? await documents.flipVectorCopy({...options,editPhoto}) :
+          image ? await documents.flipPhotoCopy({...options,editPhoto}) :
           await documents.convertRecording({...options,createFFmpeg:()=>{check();return host.tools.createFFmpeg();}});
         check();
       }finally{
-        if(image&&epoch===documentEpoch)notice=saved?'PNG copy saved in Files.':'Check PhotoCraft and Files before retrying.';
+        if(image&&epoch===documentEpoch)notice=saved?(vector?'SVG':'PNG')+' copy saved in Files.':'Check '+editor+' and Files before retrying.';
       }
       // A detached or busy Files window cannot change a verified save.
       const directory=saved.path.slice('/workspace/'.length).split('/').slice(0,-1).join('/');
@@ -3322,7 +3324,8 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   return Object.freeze({windowCommands,manageWindow,catalog,choices,directory,state,open,share,release,run,tools,history,model,stop,view,
     newWordcraft,wordcraft,newGridcraft,gridcraft,newDeckcraft,deckcraft,pdfcraft,newSolidcraft,solidcraft,
     ...(supportsAudio?{convertAudio}:{}),
-    ...(supportsPhoto?{flipPhoto}:{}),
+    ...(supportsArtwork&&typeof documents?.flipPhotoCopy==='function'?{flipPhoto:(...args)=>flipArtwork('photocraft',...args)}:{}),
+    ...(supportsArtwork&&typeof documents?.flipVectorCopy==='function'?{flipVector:(...args)=>flipArtwork('vectorcraft',...args)}:{}),
     weather,cancelForecast,dismissPlaces,...(documents?{openDocument,beginFileInput,dismissDocuments,leaveModel}:{})});
 }
 
