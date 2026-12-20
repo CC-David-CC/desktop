@@ -1380,6 +1380,87 @@ with sync_playwright() as pw:
       }
     }""")
     print('PASS SolidCraft exact private writer, input focus, stale design, cancellation and retirement after each save')
+    js("""async()=>{
+      const lifetime=new AbortController(), account={owner,valid:()=>true,files:{}};
+      const scope={...host,tools:{createFFmpeg(){throw Error('unexpected worker')}},
+        storage:{...host.storage,accountFileContext:async()=>account,mirrorFileContext:async()=>account}};
+      const events=[],nodes=[];
+      for(const [id,sub] of [[98,owner],[99,'other']]){
+        const w={app:'files',id};
+        const node=document.createElement('div');
+        node.dataset.window=String(id);
+        node.fileOwner=sub;
+        node.appView={element:node};
+        node.addEventListener('webos-account-folder-changed',e=>events.push([id,e.detail.directory]));
+        document.body.append(node);nodes.push(node);desktop.windows.push(w);
+      }
+      let wait,seen=0;
+      const documents={async convertRecording(args){
+        seen++;args.check();
+        check(args.files===account.files&&await args.openConflictMirror()===account.files);
+        check(args.file==='/workspace/Audio/A.wav'&&args.output==='A.flac');
+        if(wait)await wait.promise;
+        args.check();
+        return {path:'/workspace/Audio/A.flac'};
+      }};
+      const app=qcodexDesktop(scope,currentSession,{signal:lifetime.signal,documents,notify(){}});
+      const request=()=>Object.freeze({operation:'op_'+crypto.randomUUID().replaceAll('-',''),tool:'mcp__files__convert_audio'});
+      const convert=(r=request(),s=signal)=>app.convertAudio('/workspace/Audio/A.wav','A.flac',s,r);
+      const active=desktop.active,space=desktop.current;
+      try{
+        await rejected(()=>convert());
+        app.model('audio','1');
+        await rejected(()=>convert({}));
+        const r=request();
+        wait=arm();
+        const ok=convert(r);
+        desktop.current=1;desktop.active=98;terminal.minimized=true;
+        document.dispatchEvent(new Event('visibilitychange'));
+        await rejected(()=>convert());
+        wait.release();
+        check((await ok).path==='/workspace/Audio/A.flac');
+        check(desktop.active===98&&desktop.current===1&&seen===1);
+        await rejected(()=>convert(r));
+        const recording={file:'/workspace/Audio/A.wav',output:'A.flac'};
+        app.model('audio','wrong-file',{recording:{...recording,file:'/workspace/Audio/B.wav'}});
+        await rejected(()=>convert());
+        app.model('audio','wrong-file',{recording});
+        await rejected(()=>convert());
+        app.model('audio','wrong-name',{recording:{...recording,output:'Other.flac'}});
+        await rejected(()=>convert());
+        check(seen===1);
+        app.model('audio','named',{recording});
+        await convert();
+        app.model('audio','named');
+        await rejected(()=>convert());
+        check(seen===2&&events.length===2);
+        events.pop();
+        app.model('audio','3');
+        for(const event of ['cancel','turn','revoked','stop','close']){
+          const abort=new AbortController();
+          wait=arm();
+          const started=seen;
+          const pending=convert(request(),abort.signal);
+          await new Promise(r=>setTimeout(r,10));
+          check(seen===started+1,event);
+          if(event==='turn')app.model('audio','2');
+          if(event==='cancel')abort.abort();
+          if(event==='stop')app.stop();
+          if(event==='revoked')unavailable.add('files');
+          if(event==='close')lifetime.abort();
+          wait.release();
+          await rejected(()=>pending);
+          unavailable.delete('files');
+        }
+        check(JSON.stringify(events)==='[[98,"Audio"]]');
+      }finally{
+        lifetime.abort();terminal.minimized=false;desktop.active=active;desktop.current=space;
+        unavailable.delete('files');
+        desktop.windows.splice(-2);
+        nodes.forEach(node=>node.remove());
+      }
+    }""")
+    print('PASS Files conversion remains bound through focus changes, refreshes only its owner and rejects stale requests')
     # This copy of the adapter gets a controlled Files inventory. Both locations
     # have the same content hash and separate account revision identities.
     js("""async()=>{

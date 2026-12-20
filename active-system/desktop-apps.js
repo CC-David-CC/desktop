@@ -2177,7 +2177,12 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   }
   function model(id,nextTurn,pick){
     if(id!==thread){dismissPlaces();dismissDocuments();}
-    if(turn!==nextTurn||id!==thread)documentEpoch++;
+    if(turn!==nextTurn||id!==thread){
+      documentEpoch++;
+      recording=undefined;
+    }
+    // Follow-up requests in one turn cannot override its named recording.
+    if(pick?.recording&&!recording)recording=pick.recording;
     // A literal reply narrows automatic opens. A retry or a new goal
     // turn is not a fresh human request for a different document.
     if(pick&&Object.hasOwn(pick,'limit'))limit=pick.limit;
@@ -2311,7 +2316,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   // A name search and its selection belong to this signed terminal only.
   // An agent's exact command line is not evidence of a human's folder choice.
   let locations,locationTimer,turn,usingModel=false,documentEpoch=0;
-  let selectionOnly=false,limit;
+  let selectionOnly=false,limit,recording;
   // A one-use veto only. The model still has to make the request and
   // pass the usual permission, workspace, inventory and editor checks.
   function requestedTarget(cancel){
@@ -2338,6 +2343,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   function leaveModel(){
     targets.clear();
     usingModel=false;
+    recording=undefined;
     selectionOnly=false;
     limit=undefined;
     documentEpoch++;
@@ -2776,6 +2782,62 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
        writerRequests.has(request))stale();
     writerRequests.add(request);
   }
+  // A conversion is bound to this signed terminal and turn. Its Files
+  // controller owns the named source and never inherits a window selection.
+  const supportsAudio=typeof documents?.convertRecording==='function'&&
+    typeof host.tools?.createFFmpeg==='function'&&typeof host.storage.mirrorFileContext==='function'&&
+    typeof host.storage.accountFileContext==='function';
+  async function convertAudio(file,output,cancel,request){
+    takeWriterRequest(request,'files','convert_audio',cancel);
+    const match=expected=>{
+      if(!expected||expected.file!==file||expected.output!==output)
+        throw Object.assign(Error('Use the exact recording and copy name.'),{code:'invalid_input'});
+    };
+    if(recording){
+      const expected=recording;
+      recording={};
+      match(expected);
+    }
+    if(limit){
+      const target=requestedTarget(cancel);
+      if(!target.ordinary){match(target.audio);selectionOnly=false;}
+    }
+    if(selectionOnly||locations||placeChoices)documentError();
+    const workspace=source.workspace,epoch=documentEpoch;
+    const active=()=>usingModel&&home(workspace)&&epoch===documentEpoch&&apps().has('files');
+    return exclusive(cancel,async(signal,guard)=>{
+      const account=await host.storage.accountFileContext();
+      let mirror;
+      const check=()=>{
+        guard();
+        if(account.owner!==owner||!account.valid()||
+           mirror&&(mirror.owner!==owner||!mirror.valid()))stale();
+      };
+      check();
+      const saved=await documents.convertRecording({
+        file,output,files:account.files,signal,check,
+        createFFmpeg:()=>{check();return host.tools.createFFmpeg();},
+        openConflictMirror:async()=>{
+          check();
+          if(!mirror)mirror=await host.storage.mirrorFileContext();
+          check();
+          return mirror.files;
+        }
+      });
+      check();
+      // A detached or busy Files window cannot change a verified save.
+      const directory=saved.path.slice('/workspace/'.length).split('/').slice(0,-1).join('/');
+      for(const w of desktop.windows){
+        if(w.app!=='files'||(w.ownerSub&&w.ownerSub!==owner))continue;
+        const node=desktop.root?.querySelector('[data-window="'+w.id+'"]');
+        if((node?.fileOwner??w.ownerSub)!==owner)continue;
+        node?.appView?.element?.dispatchEvent(new CustomEvent('webos-account-folder-changed',{
+          detail:{directory,owner}
+        }));
+      }
+      return saved;
+    },active);
+  }
   const newWordcraft=(cancel,request)=>createBlank('wordcraft','new_document',cancel,request);
   const newSolidcraft=(cancel,request)=>createBlank('solidcraft','new_design',cancel,request);
   const newDeckcraft=(cancel,request)=>createBlank('deckcraft','new_presentation',cancel,request);
@@ -3175,6 +3237,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   }
   return Object.freeze({windowCommands,manageWindow,catalog,choices,directory,state,open,share,release,run,tools,history,model,stop,view,
     newWordcraft,wordcraft,newGridcraft,gridcraft,newDeckcraft,deckcraft,pdfcraft,newSolidcraft,solidcraft,
+    ...(supportsAudio?{convertAudio}:{}),
     weather,cancelForecast,dismissPlaces,...(documents?{openDocument,beginFileInput,dismissDocuments,leaveModel}:{})});
 }
 
