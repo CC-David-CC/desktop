@@ -2165,6 +2165,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     if(turn!==nextTurn||id!==thread)documentEpoch++;
     // A literal reply narrows automatic opens. A retry or a new goal
     // turn is not a fresh human request for a different document.
+    if(pick&&Object.hasOwn(pick,'limit'))limit=pick.limit;
     if(pick?.selectionOnly===true)selectionOnly=true;
     if(locations&&turn!==nextTurn&&(!id||!nextTurn||locations.thread!==id||pick?.waiting!==locations.display))
       dismissDocuments();
@@ -2237,6 +2238,11 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     if(!weatherName(city))throw Error('Use webos weather "Portland, Maine" with one named city or region.');
     requireActive();
     if(!registry||!apps().has('weather'))throw Error('Weather is unavailable.');
+    if(usingModel&&limit&&!manual){
+      const {place,window:requestedWindow,ordinary}=requestedTarget(cancel);
+      if(!ordinary&&(!place||place!==city.normalize('NFC').toLowerCase()||requestedWindow!==(number||undefined)))
+        throw Error('Reply with one exact city and region.');
+    }
     const local=desktop.windows.filter(w=>w.app==='weather'&&w.workspace===workspace&&(!w.ownerSub||w.ownerSub===owner));
     const shown=local.filter(weatherLocal);
     if(!number&&shown.length>1)throw Error('Choose a Weather window with --window NUMBER. Available windows: '+
@@ -2290,7 +2296,24 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   // A name search and its selection belong to this signed terminal only.
   // An agent's exact command line is not evidence of a human's folder choice.
   let locations,locationTimer,turn,usingModel=false,documentEpoch=0;
-  let selectionOnly=false;
+  let selectionOnly=false,limit;
+  // A one-use veto only. The model still has to make the request and
+  // pass the usual permission, workspace, inventory and editor checks.
+  function requestedTarget(cancel){
+    const pending=limit;
+    limit={};
+    const check=pending.check;
+    delete pending.check;
+    const target=check?.(cancel);
+    if(!target)documentError();
+    if(target.ordinary){
+      limit=undefined;
+      selectionOnly=false;
+      dismissDocuments();
+      dismissPlaces();
+    }
+    return target;
+  }
   function dismissDocuments(){
     if(!locations)return;
     clearTimeout(locationTimer);
@@ -2301,6 +2324,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     targets.clear();
     usingModel=false;
     selectionOnly=false;
+    limit=undefined;
     documentEpoch++;
     turn=undefined;
     dismissDocuments();
@@ -2350,7 +2374,9 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   // A trusted terminal submission can survive exactly one turn boundary.
   // An ordinary model path still needs the on-screen chooser for duplicates.
   function beginFileInput(){
-    if(!foreground()||operation||grant||locations&&!locations.rows)return;
+    if(!foreground()||operation||locations&&!locations.rows)return;
+    const linked=grant,places=placeChoices;
+    const hasChoice=!!(locations?.rows||places?.labels?.length||selectionOnly);
     const workspace=source.workspace,epoch=documentEpoch,pending=locations;
     // A fresh Bash launch can select another saved conversation. Tickets
     // from before leaveModel() still fail the epoch check below.
@@ -2362,7 +2388,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       cancel.throwIfAborted();
       if(!home(workspace)||!usingModel||!id||id!==thread||!nextTurn||nextTurn!==turn||
          nextTurn===previous||conversation!=null&&conversation!==id||epoch+1!==documentEpoch||
-         pending!==locations||operation||grant||performance.now()>=until)documentError();
+         pending!==locations||places!==placeChoices||operation||linked!==grant||performance.now()>=until)documentError();
     }
     // Restoring ordinary search requires its own verified user turn. It
     // still uses the normal chooser and can never resolve a duplicate.
@@ -2371,7 +2397,10 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       selectionOnly=false;
       return openDocument(raw,cancel);
     }
-    return {offer:pending?.display,search:selectionOnly?search:undefined,open(raw,cancel,id,nextTurn,index){
+    // A linked editor does not prevent a new Weather question. It can
+    // never grant another file open.
+    if(linked)return {linked:true,hasChoice,verify:consume};
+    return {offer:pending?.display,hasChoice,verify:consume,search:selectionOnly?search:undefined,open(raw,cancel,id,nextTurn,index){
       consume(cancel,id,nextTurn);
       if(pending&&Number.isInteger(index)){
         if(!pending.rows[index])documentError();
@@ -2391,6 +2420,13 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     const workspace=source.workspace,conversation=thread,epoch=documentEpoch;
     const active=()=>home(workspace)&&epoch===documentEpoch&&conversation===thread&&apps().has('files');
     const query=documents.documentQuery(raw);
+    let requested;
+    if(usingModel&&limit&&!pick&&!explicitPath){
+      requested=requestedTarget(cancel);
+      if(requested.ordinary)requested=undefined;
+      else if(requested.listOnly?requested.listOnly!==raw:(query.path||requested.name!==query.name&&!requested.folder))
+        throw Error('The requested file does not match your selection. Reply with its full path.');
+    }
     const existing=locations?.name===query.name?locations:null;
     if(explicitPath!==undefined&&(locations||!query.path||explicitPath!==raw))documentError();
     const old=pick?.offer;
@@ -2418,6 +2454,15 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
         const view=views.find(v=>v?.w===w);
         if(!entry||!view||entry.workspace!==workspace||!unchangedWindow(view,{w,...entry}))documentError();
       }
+      if(requested){
+        // A short location can only refresh a matching chooser. Never
+        // silently open the last surviving sibling after a deletion.
+        if(requested.listOnly&&rows.length<2)documentError();
+        if(requested.folder&&(rows.length<2||!locationOptions(rows).some(row=>row.folder===requested.folder)))
+          documentError();
+        if(requested.directory&&!rows.every(row=>row.path.startsWith(requested.directory+'/')))
+          documentError();
+      }
       if(!pick&&!explicitPath&&rows.length!==1){
         const offer=offerDocuments(rows,query.name,views,workspace);
         return {answer:{status:'Choose a document location',
@@ -2426,7 +2471,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       }
       // Keep the chooser available for a manual pick. A missing sibling,
       // another tool call or a shell command cannot choose a different file.
-      if(selectionOnly&&!pick&&!explicitPath)documentError();
+      if(selectionOnly&&!pick&&!explicitPath&&!requested?.name)documentError();
       const i=explicitPath?rows.findIndex(row=>row.path===query.path):pick?.index??0;
       if(!rows[i])documentError();
       const view=views[i];
