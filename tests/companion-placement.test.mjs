@@ -120,3 +120,19 @@ test('CADCraft passes only the requested drawing units to a new window without t
     assert.equal(desk.launch('cadcraft').cadcraftNewSettings,undefined);
   }
 });
+
+test('only an authorized OpenCADStudio companion starts metric on the terminal workspace',()=>{
+  const desk=setup();
+  const source=desk.launch('qcodex'), workspace=source.workspace;
+  desk.current=2;
+  const other=desk.launch('files');
+  const ticket={app:'opencadstudio',desk,source,metric:true};
+  assert.equal(desk.launch('opencadstudio',undefined,undefined,source,{...ticket,app:'cadcraft'}),null);
+  const drawing=desk.launch('opencadstudio',undefined,undefined,source,ticket);
+  assert.equal(drawing.workspace,workspace);
+  assert.equal(drawing.ownerSub,source.ownerSub);
+  assert.equal(drawing.opencadstudioNewSettings,JSON.stringify({metric:true}));
+  assert.equal(desk.current,2);
+  assert.equal(desk.active,other.id);
+  assert.equal(desk.launch('opencadstudio').opencadstudioNewSettings,undefined);
+});

@@ -1381,6 +1381,109 @@ with sync_playwright() as pw:
     }""")
     print('PASS SolidCraft exact private writer, input focus, stale design, cancellation and retirement after each save')
     js("""async()=>{
+      const lifetime=new AbortController(),launch=desktop.launch,windows=desktop.windows.slice();
+      const manual={app:'opencadstudio'};
+      bindStudioOwner(manual,currentSession);
+      check(manual.ownerSub===owner);
+      for(const item of [{app:'cadcraft'},{app:'opencadstudio',ownerSub:'other'},
+          {app:'opencadstudio',launchContext:{owner:'other'}}]){
+        const before=item.ownerSub;
+        await rejected(async()=>bindStudioOwner(item,currentSession));
+        check(item.ownerSub===before);
+      }
+      await rejected(async()=>bindStudioOwner(manual,{...currentSession}));
+      const scoped=qcodexDesktop(host,currentSession,{signal:lifetime.signal,notify(){}});
+      const request=()=>Object.freeze({tool:'mcp__opencadstudio__new_drawing',operation:'op_'+crypto.randomUUID().replaceAll('-','')});
+      applicationIds.OpenCADStudio='opencadstudio';
+      desktopMenu.push({name:'OpenCADStudio'});
+      switchTo(0,1);
+      let mode='failed',count=0;
+      try{
+        scoped.model('drawing','first');
+        const fresh=(ticket=request())=>scoped.newOpencadstudio(true,signal,ticket);
+        desktop.launch=(app,title,record,beside,ticket)=>{
+          check(beside===terminal&&claimEditorCompanion(ticket,desktop,terminal,app));
+          const w={app,workspace:0,id:400+count++,ownerSub:owner};
+          if(ticket.metric)w.opencadstudioNewSettings=JSON.stringify({metric:true});
+          desktop.windows.push(w);
+          const attempt=beginStudioMount(w);
+          setTimeout(()=>{
+            if(mode==='replaced')beginStudioMount(w).state='ready';
+            attempt.state=mode==='failed'?'failed':'ready';
+          },10);
+          return w;
+        };
+        const token=request();
+        const timer=setTimeout(()=>lifetime.abort(),3500);
+        try{
+          await rejected(()=>fresh(token));
+          await rejected(()=>fresh(token));
+          check(count===1&&!scoped.state().linked);
+          mode='replaced';await rejected(fresh);
+          check(count===2&&!scoped.state().linked);
+          mode='manual';
+          const result=await scoped.open('OpenCADStudio',signal);
+          check(result.status==='Launched'&&!result.editor&&count===3&&!lifetime.signal.aborted);
+        }finally{clearTimeout(timer);}
+      }finally{
+        scoped.stop();lifetime.abort();desktop.launch=launch;desktop.windows=windows;
+        desktopMenu.pop();delete applicationIds.OpenCADStudio;
+        switchTo(0,1);
+      }
+    }""")
+    print('PASS failed and replaced OpenCADStudio mounts end promptly, ordinary launch stays on the Start screen')
+    js("""async()=>{
+      const lifetime=new AbortController(),opened=[],original=desktop.openAccountFile;
+      const rows=['A','B'].map((folder,i)=>({path:folder+'/Same.dxf',sha256:'f'.repeat(64),
+        acceptedRevision:'019c6010-0000-0000-0000-000000000000.'+(i+1)}));
+      const files={version:async path=>rows.find(file=>file.path===path)};
+      const storage={...host.storage,accountFileContext:async()=>({owner,valid:()=>true,files})};
+      const documents={
+        documentQuery:file=>({name:file.split('/').pop(),app:'cadcraft',path:file.startsWith('/workspace/')?file.slice(11):null}),
+        async findDocuments(files,query,guard){guard();return {rows:structuredClone(rows),verify:async check=>check()};}
+      };
+      const local=qcodexDesktop({...host,storage},currentSession,{signal:lifetime.signal,documents,notify(){}});
+      const request=(editor,file='Same.dxf')=>local.openDocument(file,signal,undefined,undefined,undefined,editor);
+      const choose=(next,app)=>{
+        const ticket=local.beginFileInput();
+        check(ticket.offer===local.state().documents);
+        local.model('drawings',next,{waiting:ticket.offer});
+        return ticket.open('/workspace/B/Same.dxf',signal,'drawings',next,1,app);
+      };
+      Object.assign(applicationIds,{OpenCADStudio:'opencadstudio',CADCraft:'cadcraft'});
+      desktopMenu.push({name:'OpenCADStudio'},{name:'CADCraft'});
+      desktop.openAccountFile=(app,file,options)=>{
+        check(options.matchAppOnly&&file.acceptedRevision===rows[1].acceptedRevision);
+        opened.push([app,file.path]);throw Error('recorded before launch');
+      };
+      try{
+        switchTo(0,1);
+        local.model('drawings','first');
+        await rejected(()=>request('opencadstudio','Same.docx'));
+        check((await request('opencadstudio')).choices.length===2);
+        await rejected(()=>choose('unrelated','cadcraft'));
+        check(!opened.length);
+        local.dismissDocuments();
+        local.model('drawings','again');
+        check((await request('opencadstudio')).choices.length===2);
+        await rejected(()=>choose('reply',undefined));
+        check(JSON.stringify(opened)==='[["opencadstudio","B/Same.dxf"]]',JSON.stringify(opened));
+        local.model('drawings','files');
+        check((await request()).choices.length===2);
+        await rejected(()=>choose('ordinary',undefined));
+        check(opened.length===2&&opened[1][0]==='cadcraft');
+        local.model('drawings','stale');
+        check((await request('opencadstudio')).choices.length===2);
+        rows[1].acceptedRevision='019c6010-0000-0000-0000-000000000000.3';
+        await rejected(()=>choose('replaced','opencadstudio'));
+        check(opened.length===2);
+      }finally{
+        lifetime.abort();desktop.openAccountFile=original;desktopMenu.splice(-2);
+        delete applicationIds.OpenCADStudio;delete applicationIds.CADCraft;
+      }
+    }""")
+    print('PASS duplicate DXFs preserve editor choice, default CADCraft, exact path and version')
+    js("""async()=>{
       const lifetime=new AbortController(), account={owner,valid:()=>true,files:{}};
       const scope={...host,tools:{createFFmpeg(){throw Error('unexpected worker')}},
         storage:{...host.storage,accountFileContext:async()=>account,mirrorFileContext:async()=>account}};

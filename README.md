@@ -169,3 +169,23 @@ CADCraft still operates on the shared history. The terminal limits
 undo and redo to its own uninterrupted edits. A confirmed DXF save
 retires the writer. The drawing stays open. Files receives a refresh
 for the owner and folder of the confirmed revision.
+
+## OpenCADStudio and linked DXF drawings
+
+A registered user's menu launch, restored blank window, Files launch
+and QCodex companion all bind the current account before the editor
+starts. An existing window or file belonging to a different owner cannot
+be reassigned. A drawing opened through Files still defaults to CADCraft
+for DXF. **Open With → OpenCADStudio** and the OpenCADStudio tool use
+the same alternative editor, including after a location choice.
+
+A Start screen has no editable drawing. A new QCodex drawing starts in
+millimetres. A delayed redraw can invalidate a read during startup.
+Failed or replaced mounts retire the pending request. A retry gets
+its own window state. The editor checks the active drawing again at
+each command, and a confirmed save retires the link. A generic chat
+action cannot invoke this private writer.
+
+Run `tests/qcodex-desktop.py` in sandboxed Chromium to check manual
+owner binding, failed mounts and same-name DXF resolution. The setup
+also covers explicit selection, changed revisions and the default editor.
