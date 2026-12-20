@@ -99,3 +99,24 @@ for(const application of ['photocraft','vectorcraft'])test('only an authorized '
   assert.equal(desk.active,other.id);
   assert.deepEqual({...other},before);
 });
+
+test('CADCraft passes only the requested drawing units to a new window without taking focus',()=>{
+  for(const metric of [false,true]){
+    const desk=setup();
+    const source=desk.launch('qcodex');
+    const workspace=source.workspace;
+    desk.current=2;
+    const other=desk.launch('files');
+    const before={...other};
+    const ticket={app:'cadcraft',desk,source,metric};
+    assert.equal(desk.launch('cadcraft',undefined,undefined,source),null);
+    const drawing=desk.launch('cadcraft',undefined,undefined,source,ticket);
+    assert.equal(drawing.workspace,workspace);
+    assert.equal(drawing.ownerSub,source.ownerSub);
+    assert.equal(drawing.cadcraftNewSettings,JSON.stringify({metric}));
+    assert.equal(desk.current,2);
+    assert.equal(desk.active,other.id);
+    assert.deepEqual({...other},before);
+    assert.equal(desk.launch('cadcraft').cadcraftNewSettings,undefined);
+  }
+});

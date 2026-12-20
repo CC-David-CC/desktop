@@ -1115,6 +1115,7 @@ function craftActivity(id,args,done=false){
     case 'history':case 'word-history':case 'grid-history':case 'cad-history':
       return args.direction==='undo'?(done?'Undid the last change':'Undoing the last change…'):
         (done?'Redid the change':'Redoing the change…');
+    case 'cadcraft-mcp':return done?'CADCraft finished':'CADCraft is working…';
     case 'solidcraft-mcp':return done?'SolidCraft finished':'SolidCraft is working…';
     case 'pdfcraft-mcp':return done?'PdfCraft finished':'PdfCraft is working…';
     case 'deckcraft-mcp':return done?'DeckCraft finished':'DeckCraft is working…';
@@ -1605,7 +1606,7 @@ const isCraftApp=id=>Object.hasOwn(craftTools,id);
 // Only qcodex has command clients for these editors. The chats can still launch them.
 const chatEditor=id=>id!=='cadcraft'&&id!=='deckcraft'&&id!=='pdfcraft'&&id!=='solidcraft'&&isCraftApp(id);
 const craftHints=Object.freeze({
-  wordcraft:'Live text editing',gridcraft:'Live cell editing',deckcraft:'Live slide editing',pdfcraft:'Live PDF editing',solidcraft:'Live part editing',
+  wordcraft:'Live text editing',gridcraft:'Live cell editing',deckcraft:'Live slide editing',pdfcraft:'Live PDF editing',solidcraft:'Live part editing',cadcraft:'Live drawing',
   notebook:'Read, edit and run Python', 'terminal-arm64':'Type and read in the browser'
 });
 const reviewCraft=c=>isCraftApp(c.appId)&&craftTools[c.appId].includes(c.id);
@@ -2011,7 +2012,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   const here=(w,workspace)=>w&&w.workspace===workspace&&
     w.ownerSub===owner&&desktop.windows.includes(w);
   const home=workspace=>connected()&&here(source,workspace);
-  const writerSaves={wordcraft:'save_document',gridcraft:'save_workbook',deckcraft:'save_presentation',pdfcraft:null,solidcraft:'save'};
+  const writerSaves={wordcraft:'save_document',gridcraft:'save_workbook',deckcraft:'save_presentation',pdfcraft:null,solidcraft:'save',cadcraft:'save'};
   const writerApp=app=>Object.hasOwn(writerSaves,app);
   const together=(w,workspace)=>home(workspace)&&here(w,workspace)&&writerApp(w.app)&&
     typeof craftEditors.get(w)?.openWriter==='function';
@@ -2135,7 +2136,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   function state(){
     const g=grant?.valid()?grant:null;
     return {paused:false,notice,busy:!!operation,forecast:!!operation?.forecast,choices:placeChoices,documents:locations?.display,linked:g?{app:g.w.app,window:String(g.w.id),
-      name:craftNames[g.w.app],path:g.file.path||'Untitled',link:g.link,...(g.writer?(['pdfcraft','solidcraft'].includes(g.w.app)?{sharedView:true}:{separateCursor:true}):{})}:null};
+      name:craftNames[g.w.app],path:g.file.path||'Untitled',link:g.link,...(g.writer?(['pdfcraft','solidcraft','cadcraft'].includes(g.w.app)?{sharedView:true}:{separateCursor:true}):{})}:null};
   }
   function end(message){
     dismissPlaces();
@@ -2551,7 +2552,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   }
 
   const extension={docx:'wordcraft',xlsx:'gridcraft',pptx:'deckcraft',pdf:'pdfcraft',sc:'solidcraft',dxf:'cadcraft'};
-  function open(query,cancel,proof){
+  function open(query,cancel,proof,metric){
     if(!proof&&usingModel&&documents&&query.startsWith('/workspace/'))return openDocument(query,cancel);
     const workspace=source.workspace;
     const inPlace=()=>home(workspace)&&(!proof||proof.active());
@@ -2611,7 +2612,8 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       if(apps().get(app)!==label)stale();
       if(proof&&(!proof.active()||!unchangedWindow(documentWindow(file,app),proof.view)))documentError();
       highlight(null);
-      const ticket=writerApp(app)?Object.freeze({}):undefined;
+      const drawing=app==='cadcraft'&&!path&&typeof metric==='boolean';
+      const ticket=writerApp(app)?Object.freeze(drawing?{metric}:{}):undefined;
       if(ticket)editorCompanions.set(ticket,{app,desktop,source,valid:()=>!signal.aborted&&inPlace()});
       let w;
       try{
@@ -2619,6 +2621,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
           desktop.launch(app,undefined,undefined,source,ticket));
       }finally{if(ticket)editorCompanions.delete(ticket);}
       if(!w||w.app!==app||!desktop.windows.includes(w))stale();
+      if(drawing&&w.cadcraftNewSettings!==JSON.stringify({metric}))stale();
       if(!editable(app))return {app,window:String(w.id),status:'Launched',editor:false};
       editorReturn(host,w,lifetime);
       // On a phone a new window temporarily replaces the terminal. Only
@@ -2759,7 +2762,8 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       if(beside&&foreground()&&desktop.placeCompanion(source,w))desktop.render();
       highlight(w);
       if(!g.valid()){g.end('The window changed. Live editing stopped.');stale();}
-      notice=shared?(w.app==='solidcraft'?'You and qcodex share this part, view and undo history.':
+      notice=shared?(w.app==='cadcraft'?'You and qcodex share this drawing. Use Undo in CADCraft for your edits.':
+        w.app==='solidcraft'?'You and qcodex share this part, view and undo history.':
         w.app==='pdfcraft'?'You and qcodex share the page view. Save a copy to keep the original.':
         w.app==='deckcraft'?'DeckCraft keeps your cursor separate. Check the history mode before using Undo.':
         w.app==='gridcraft'?'You can edit too. GridCraft keeps your selection separate.':'You can type too. The flag marks qcodex’s cursor.'):'Editor connected. Use × to disconnect.';
@@ -2928,7 +2932,11 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   const newSolidcraft=(cancel,request)=>createBlank('solidcraft','new_design',cancel,request);
   const newDeckcraft=(cancel,request)=>createBlank('deckcraft','new_presentation',cancel,request);
   const newGridcraft=(cancel,request)=>createBlank('gridcraft','new_workbook',cancel,request);
-  async function createBlank(app,tool,cancel,request){
+  const newCadcraft=(metric,cancel,request)=>{
+    if(typeof metric!=='boolean')stale();
+    return createBlank('cadcraft','new_drawing',cancel,request,metric);
+  };
+  async function createBlank(app,tool,cancel,request,metric){
     takeWriterRequest(request,app,tool,cancel);
     if(operation||grant)stale();
     // A typed location, a stale answer or an unverified cold resume cannot
@@ -2936,7 +2944,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     if(limit&&!requestedTarget(cancel).ordinary)documentError();
     if(selectionOnly||locations||placeChoices)documentError();
     const workspace=source.workspace, epoch=documentEpoch, prior=new Set(desktop.windows);
-    const result=await open(app,cancel);
+    const result=await open(app,cancel,undefined,metric);
     const target=desktop.windows.find(w=>String(w.id)===result.window);
     const entry=target&&listed.get(target);
     const check=guard=>{
@@ -2947,10 +2955,11 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     };
     check(()=>{});
     const linked=await share(result.window,cancel,true,entry,check);
-    if(!(app==='solidcraft'?linked?.sharedView:linked?.separateCursor)||linked.app!==app||linked.window!==result.window)stale();
+    if(!(['solidcraft','cadcraft'].includes(app)?linked?.sharedView:linked?.separateCursor)||linked.app!==app||linked.window!==result.window)stale();
     return {app,window:linked.window,linked:true,status:result.status};
   }
   const wordcraft=(...args)=>writerCommand('wordcraft',...args);
+  const cadcraft=(...args)=>writerCommand('cadcraft',...args);
   const solidcraft=(...args)=>writerCommand('solidcraft',...args);
   const pdfcraft=(...args)=>writerCommand('pdfcraft',...args);
   const deckcraft=(...args)=>writerCommand('deckcraft',...args);
@@ -2965,7 +2974,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     // Each hosted engine numbers its own documents. Only a desktop window
     // number is meaningful outside that engine. The linked writer addresses
     // the exact native document in its authenticated instruction.
-    if(['deckcraft','solidcraft'].includes(app)&&(Object.hasOwn(args,'doc')||Object.hasOwn(args,'window')))stale();
+    if(['deckcraft','solidcraft','cadcraft'].includes(app)&&(Object.hasOwn(args,'doc')||Object.hasOwn(args,'window')))stale();
     if(Object.hasOwn(args,'doc')&&args.doc!==Number(g.w.id))stale();
     delete args.doc;
     if(['gridcraft','pdfcraft'].includes(app)&&Object.hasOwn(args,'window'))stale();
@@ -3024,8 +3033,9 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
         result=await invoke(id,args);
         if(id===g.w.app+'-mcp'&&result.status==='saved'){
           if(g.valid()){
-            // SolidCraft consumes its writer on every acknowledged save.
+            // Each confirmed part or drawing save consumes the writer.
             if(g.w.app==='solidcraft')end('Part saved. Reopen it to continue editing.');
+            else if(g.w.app==='cadcraft')end('Drawing saved. Reopen it to continue editing.');
             else g.done(id,args);
           }
           return result;
@@ -3051,6 +3061,10 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
         }
         g.link=link(g.w);
         const changed=result.status==='document-changed';
+        if(g.w.app==='cadcraft'){
+          notice='The drawing changed. Inspect it again before editing.';
+          return {...result,link:g.link,next:notice};
+        }
         if(g.w.app==='solidcraft'){
           notice='The part changed. Inspect the current design before editing.';
           return {...result,link:g.link,next:notice};
@@ -3322,7 +3336,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     return {window:String(w.id),app:w.app,...layoutState(w),focused:w.id===desktop.active&&w.workspace===desktop.current};
   }
   return Object.freeze({windowCommands,manageWindow,catalog,choices,directory,state,open,share,release,run,tools,history,model,stop,view,
-    newWordcraft,wordcraft,newGridcraft,gridcraft,newDeckcraft,deckcraft,pdfcraft,newSolidcraft,solidcraft,
+    newWordcraft,wordcraft,newGridcraft,gridcraft,newDeckcraft,deckcraft,pdfcraft,newSolidcraft,solidcraft,newCadcraft,cadcraft,
     ...(supportsAudio?{convertAudio}:{}),
     ...(supportsArtwork&&typeof documents?.flipPhotoCopy==='function'?{flipPhoto:(...args)=>flipArtwork('photocraft',...args)}:{}),
     ...(supportsArtwork&&typeof documents?.flipVectorCopy==='function'?{flipVector:(...args)=>flipArtwork('vectorcraft',...args)}:{}),

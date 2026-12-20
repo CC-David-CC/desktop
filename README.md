@@ -154,3 +154,18 @@ another window remains independent. Desktop passes the editor a
 single-use operation. Closure, cancellation, an account change or lost
 access prevents further work. Undo in the editor affects the project.
 It leaves the separate SVG in Files intact.
+
+## CADCraft and QCodex
+
+The signed Desktop creates new drawings in the terminal’s workspace.
+A new metric drawing gets its millimetre setting before the first mount.
+A second workspace can stay active. Focus and layout changes never
+give the terminal a different document. A registered drawing shares
+its view with the user. The window list shows drawing access and the
+current link. Approval for one tool stays with that document version.
+
+After a user edit, QCodex must inspect the drawing again. Undo in
+CADCraft still operates on the shared history. The terminal limits
+undo and redo to its own uninterrupted edits. A confirmed DXF save
+retires the writer. The drawing stays open. Files receives a refresh
+for the owner and folder of the confirmed revision.

@@ -1504,7 +1504,7 @@ class Desktop {
     // A delayed tool request must not disturb a different foreground app.
     const fromFiles=app==='text'&&source?.app==='files'&&this.active===source.id&&
       this.windows.includes(source)&&source.workspace===this.current&&!source.minimized&&!source.rolled&&accountWindow(source);
-    const companion=['wordcraft','gridcraft','deckcraft','pdfcraft','solidcraft','photocraft','vectorcraft'].includes(app)&&beside?.app==='qcodex'&&typeof claimEditorCompanion==='function'&&
+    const companion=['wordcraft','gridcraft','deckcraft','pdfcraft','solidcraft','photocraft','vectorcraft','cadcraft'].includes(app)&&beside?.app==='qcodex'&&typeof claimEditorCompanion==='function'&&
       claimEditorCompanion(source,this,beside,app);
     const background=companion&&(beside.workspace!==this.current||beside.id!==this.active);
     if(beside&&(!companion&&((this.active!==beside.id&&!fromFiles)||beside.workspace!==this.current)||
@@ -1546,6 +1546,8 @@ class Desktop {
     // Bind the signed-in companion while the editor loads. Its native adapter
     // still has to register this owner before the editor can be linked.
     if(companion)w.ownerSub=beside.ownerSub;
+    if(companion&&app==='cadcraft'&&typeof source.metric==='boolean')
+      w.cadcraftNewSettings=JSON.stringify({metric:source.metric});
     if(['moodle','open-webui','ai-chat','assistant','qcodex','account-management','webos-chat','remote-desktop','turnover','town-clerk','motion-studio','mailcraft','ledger','gpu-text','image-studio'].includes(app))w.ownerSub=signedInSubject();
     const paired=beside&&(!background||beside.workspace!==this.current)&&this.placeCompanion(beside,w);
     this.windows.push(w);
