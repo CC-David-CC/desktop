@@ -1108,6 +1108,7 @@ function craftActivity(id,args,done=false){
     case 'history':case 'word-history':case 'grid-history':case 'pdf-history':case 'cad-history':
       return args.direction==='undo'?(done?'Undid the last change':'Undoing the last change…'):
         (done?'Redid the change':'Redoing the change…');
+    case 'gridcraft-mcp':return done?'GridCraft finished':'GridCraft is working…';
     case 'wordcraft-mcp':return done?'WordCraft finished':'WordCraft is working…';
     case 'read-document':return done?'Read the requested text':'Reading the requested text…';
     case 'insert-text':return done?(args.mode==='replace-selection'?'Replaced the selection':'Inserted text'):'Editing text…';
@@ -1911,14 +1912,14 @@ function attachBlankReturn(host,session,owner,workspace,w,node,navigationSignal)
 // A private result for a rejected native preview. Never accept an editor's
 // command result or an error string as proof that no edit took place.
 const qcodexRejected=Symbol('qcodex review rejected');
-// A single synchronous launch may create a WordCraft companion on the
+// A single synchronous launch may create a linked editor on the
 // terminal's own WebOS workspace. No other app or desktop can use the ticket.
-const wordCompanions=new WeakMap();
-function claimWordCompanion(ticket,desktop,source){
-  const proof=wordCompanions.get(ticket);
+const editorCompanions=new WeakMap();
+function claimEditorCompanion(ticket,desktop,source,app){
+  const proof=editorCompanions.get(ticket);
   if(!proof)return false;
-  wordCompanions.delete(ticket);
-  return proof.desktop===desktop&&proof.source===source&&proof.valid();
+  editorCompanions.delete(ticket);
+  return proof.app===app&&proof.desktop===desktop&&proof.source===source&&proof.valid();
 }
 
 // A forecast can change the displayed city. Only a named place and the public
@@ -1998,7 +1999,8 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   const here=(w,workspace)=>w&&w.workspace===workspace&&
     w.ownerSub===owner&&desktop.windows.includes(w);
   const home=workspace=>connected()&&here(source,workspace);
-  const together=(w,workspace)=>home(workspace)&&here(w,workspace)&&w.app==='wordcraft'&&
+  const writerApp=app=>app==='wordcraft'||app==='gridcraft';
+  const together=(w,workspace)=>home(workspace)&&here(w,workspace)&&writerApp(w.app)&&
     typeof craftEditors.get(w)?.openWriter==='function';
   const stale=()=>{throw Error('Return to qcodex and check the current window in Apps.');};
   const requireActive=()=>foreground()||stale();
@@ -2526,7 +2528,6 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   function open(query,cancel,proof){
     if(!proof&&usingModel&&documents&&query.startsWith('/workspace/'))return openDocument(query,cancel);
     const workspace=source.workspace;
-    const word=query.trim().toLowerCase()==='wordcraft'||query.startsWith('/workspace/')&&/\.docx$/i.test(query);
     const inPlace=()=>home(workspace)&&(!proof||proof.active());
     return exclusive(cancel,async(signal,guard)=>{
       if(grant)throw Error('Already linked to window '+grant.w.id+'. Check webos windows. Only the user can close that link with ×.');
@@ -2584,13 +2585,13 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       if(apps().get(app)!==label)stale();
       if(proof&&(!proof.active()||!unchangedWindow(documentWindow(file,app),proof.view)))documentError();
       highlight(null);
-      const ticket=word&&app==='wordcraft'?Object.freeze({}):undefined;
-      if(ticket)wordCompanions.set(ticket,{desktop,source,valid:()=>!signal.aborted&&inPlace()});
+      const ticket=writerApp(app)?Object.freeze({}):undefined;
+      if(ticket)editorCompanions.set(ticket,{app,desktop,source,valid:()=>!signal.aborted&&inPlace()});
       let w;
       try{
         w=existing||(path?desktop.openAccountFile(app,file,{matchAppOnly:true,beside:source,source:ticket}):
           desktop.launch(app,undefined,undefined,source,ticket));
-      }finally{if(ticket)wordCompanions.delete(ticket);}
+      }finally{if(ticket)editorCompanions.delete(ticket);}
       if(!w||w.app!==app||!desktop.windows.includes(w))stale();
       if(!editable(app))return {app,window:String(w.id),status:'Launched',editor:false};
       editorReturn(host,w,lifetime);
@@ -2598,7 +2599,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       // return focus during this synchronous launch, never after a user move.
       if(!existing&&desktop.active===w.id)desktop.activateWindow(source);
       highlight(w);
-      // A pending WordCraft launch waits only for its own workspace and window.
+      // A pending editor launch waits only for its own workspace and window.
       const waitForEditor=app==='cadcraft'?90000:30000;
       notice='Opening '+label+'…';
       notify();
@@ -2715,7 +2716,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
           guard();
           if(!g.valid())stale();
         } catch(error) {
-          if(grant===g)end('WordCraft is busy. Check the document and try connecting again.');
+          if(grant===g)end(craftNames[w.app]+' is busy. Check the document and try connecting again.');
           throw error;
         }
       }else editor.onInput(()=>{
@@ -2732,7 +2733,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       if(beside&&foreground()&&desktop.placeCompanion(source,w))desktop.render();
       highlight(w);
       if(!g.valid()){g.end('The window changed. Live editing stopped.');stale();}
-      notice=shared?'You can type too. The flag marks qcodex’s cursor.':'Editor connected. Use × to disconnect.';
+      notice=shared?(w.app==='gridcraft'?'You can edit too. GridCraft keeps your selection separate.':'You can type too. The flag marks qcodex’s cursor.'):'Editor connected. Use × to disconnect.';
       notifyCraftWindows();
       return state().linked;
     },()=>home(workspace)&&here(chosen,workspace));
@@ -2751,41 +2752,45 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   // The terminal's MCP server gets the same one-use grant as the compatibility
   // shortcuts. It can never ask for an arbitrary registered Desktop command.
   const writerRequests=new WeakSet();
-  function takeWriterRequest(request,name,cancel){
+  function takeWriterRequest(request,app,name,cancel){
     // The authenticated call matcher consumes the operation ID. Keep the
     // resulting host object local and spend it even when the editor refuses.
     if(!usingModel||!thread||!turn||!connected()||cancel.aborted||
-       !request||!Object.isFrozen(request)||request.tool!=='mcp__wordcraft__'+name||
+       !request||!Object.isFrozen(request)||request.tool!=='mcp__'+app+'__'+name||
        typeof request.operation!=='string'||!/^op_[a-f0-9]{32}$/.test(request.operation)||
        writerRequests.has(request))stale();
     writerRequests.add(request);
   }
-  async function newWordcraft(cancel,request){
-    takeWriterRequest(request,'new_document',cancel);
+  const newWordcraft=(cancel,request)=>createBlank('wordcraft','new_document',cancel,request);
+  const newGridcraft=(cancel,request)=>createBlank('gridcraft','new_workbook',cancel,request);
+  async function createBlank(app,tool,cancel,request){
+    takeWriterRequest(request,app,tool,cancel);
     if(operation||grant)stale();
     // A typed location, a stale answer or an unverified cold resume cannot
     // authorize a blank window in place of a pending file selection.
     if(limit&&!requestedTarget(cancel).ordinary)documentError();
     if(selectionOnly||locations||placeChoices)documentError();
     const workspace=source.workspace, epoch=documentEpoch, prior=new Set(desktop.windows);
-    const result=await open('wordcraft',cancel);
+    const result=await open(app,cancel);
     const target=desktop.windows.find(w=>String(w.id)===result.window);
     const entry=target&&listed.get(target);
     const check=guard=>{
       guard();
       if(cancel.aborted||!usingModel||epoch!==documentEpoch||!home(workspace)||
-         result.status!=='Ready'||!target||prior.has(target)||!together(target,workspace)||
+         result.status!=='Ready'||target?.app!==app||prior.has(target)||!together(target,workspace)||
          !entry||entry.file.path!=null||!entry.editor.mcp)stale();
     };
     check(()=>{});
     const linked=await share(result.window,cancel,true,entry,check);
-    if(!linked?.separateCursor||linked.app!=='wordcraft'||linked.window!==result.window)stale();
-    return {app:'wordcraft',window:linked.window,linked:true,status:result.status};
+    if(!linked?.separateCursor||linked.app!==app||linked.window!==result.window)stale();
+    return {app,window:linked.window,linked:true,status:result.status};
   }
-  function wordcraft(linkId,name,input,cancel,request){
-    takeWriterRequest(request,name,cancel);
+  const wordcraft=(...args)=>writerCommand('wordcraft',...args);
+  const gridcraft=(...args)=>writerCommand('gridcraft',...args);
+  function writerCommand(app,linkId,name,input,cancel,request){
+    takeWriterRequest(request,app,name,cancel);
     const g=grant;
-    if(!g?.writer||!g.valid()||g.link!==linkId||g.w.app!=='wordcraft'||!g.editor.mcp||
+    if(!g?.writer||!g.valid()||g.link!==linkId||g.w.app!==app||!g.editor.mcp||
        typeof name!=='string'||!/^[a-zA-Z0-9_-]{1,64}$/.test(name)||
        !input||typeof input!=='object'||Array.isArray(input))stale();
     const args=structuredClone(input);
@@ -2794,7 +2799,8 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     // the exact native document in its authenticated instruction.
     if(Object.hasOwn(args,'doc')&&args.doc!==Number(g.w.id))stale();
     delete args.doc;
-    return runWriter(g,linkId,'wordcraft-mcp',{name,arguments:args},cancel);
+    if(app==='gridcraft'&&Object.hasOwn(args,'window'))stale();
+    return runWriter(g,linkId,app+'-mcp',{name,arguments:args},cancel);
   }
   function runWriter(g,linkId,id,args,cancel){
     return exclusive(cancel,async(signal,guard)=>{
@@ -2805,11 +2811,11 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       };
       async function invoke(command,params){
         current();
-        const mcp=command==='wordcraft-mcp';
-        const descriptor=()=>registry.list().find(c=>c.windowId===windowId&&c.appId==='wordcraft'&&
+        const mcp=command===g.w.app+'-mcp';
+        const descriptor=()=>registry.list().find(c=>c.windowId===windowId&&c.appId===g.w.app&&
           c.id===command&&reviewCraft(c));
         const token=mcp?g.editor.resource():descriptor()?.documentToken;
-        if(!token||!(mcp?g.editor.mcp:craftTools.wordcraft.includes(command)))stale();
+        if(!token||!(mcp?g.editor.mcp:craftTools[g.w.app].includes(command)))stale();
         const request=AbortSignal.any([signal,g.signal,AbortSignal.timeout(30000)]);
         const check=()=>{
           current();
@@ -2818,7 +2824,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
         let completed=false,saved=false;
         const craft={writer:g,check,finish(){check();completed=true;},
           saved(){
-            if(!mcp||params.name!=='save_document'||completed)stale();
+            if(!mcp||params.name!==(g.w.app==='gridcraft'?'save_workbook':'save_document')||completed)stale();
             check();
             completed=saved=true;
           }};
@@ -2832,7 +2838,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
           if(!saved)check();
           if(!completed||!result||result.error||mcp&&saved!==(result.status==='saved'))stale();
           const reply=JSON.stringify(result);
-          const picture=mcp&&['render_page','screenshot'].includes(params.name);
+          const picture=mcp&&g.w.app==='wordcraft'&&['render_page','screenshot'].includes(params.name);
           if(reply.length>(picture?4*1024*1024:65536)) {
             if(mcp)return {isError:true,content:[{type:'text',text:'Result too large. Check the draft before continuing. Do not repeat an edit.'}]};
             stale();
@@ -2845,11 +2851,11 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       let result;
       try{
         result=await invoke(id,args);
-        if(id==='wordcraft-mcp'&&result.status==='saved'){
+        if(id===g.w.app+'-mcp'&&result.status==='saved'){
           if(g.valid())g.done(id,args);
           return result;
         }
-        if(id!=='wordcraft-mcp'&&result.status==='document-changed'){
+        if(g.w.app==='wordcraft'&&id!=='wordcraft-mcp'&&result.status==='document-changed'){
           // No edit was dispatched against this revision. Request the current
           // draft through a distinct, authorized read before returning control.
           const page=await invoke('read-document',{scope:'body'});
@@ -2870,6 +2876,10 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
         }
         g.link=link(g.w);
         const changed=result.status==='document-changed';
+        if(g.w.app==='gridcraft'){
+          notice='Check the current cells before editing again. No change was made.';
+          return {...result,link:g.link,next:'Read the target cells in this workbook again before editing.'};
+        }
         notice=changed?'Your changes are in the document. qcodex can continue from the new version.':
           'WordCraft is busy. No edit was made.';
         return {...result,link:g.link,next:result.current?
@@ -2888,6 +2898,32 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     const g=grant;
     if(!g?.valid()||linkId!==g.link)throw Error('This link is no longer active. Check webos windows.');
     if(!craftTools[g.w.app].includes(id))throw Error('Unsupported action for this editor.');
+    if(g.writer&&g.w.app==='gridcraft'){
+      // Preserve the shell's six original shortcuts. Validate their smaller
+      // ranges, formulas and styles with the app's existing review planner.
+      // They cannot invoke arbitrary workbook functions or produce MCP IDs.
+      const input=structuredClone(args);
+      const offer=await g.editor.capture();
+      if(!offer||!g.valid()||g.link!==linkId||cancel.aborted)stale();
+      await g.editor.review(offer,id,input);
+      if(!g.valid()||g.link!==linkId||g.editor.stamp()!==offer.key||cancel.aborted)stale();
+      const {range}=input;
+      let name,params;
+      switch(id){
+        case 'grid-read-cells':name='read_range';params={range,formatted:true,formulas:input.formulas??false};break;
+        case 'grid-set-cell':name='set_cell';params={cell:input.cell,input:input.input};break;
+        case 'grid-set-cells':name='write_range';params={range,values:input.values,parse:true};break;
+        case 'grid-format-cells':name='format_range';params={range,[input.style]:input.enabled};break;
+        case 'grid-select-cells':name='select';params={range};break;
+        case 'grid-history':name=input.direction;params={};break;
+        default:stale();
+      }
+      const result=await runWriter(g,linkId,'gridcraft-mcp',{name,arguments:params},cancel);
+      // Only the public result belongs in the terminal. Host receipts can
+      // include the application's file binding.
+      if(result.applied===false)return {applied:false,status:result.status,link:result.link,next:result.next};
+      return {content:result.content,isError:result.isError};
+    }
     if(g.writer)return runWriter(g,linkId,id,args,cancel);
     return exclusive(cancel,async(signal,guard)=>{
       const current=()=>{guard();if(!g.valid()||linkId!==g.link)stale();};
@@ -3084,7 +3120,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     return {window:String(w.id),app:w.app,...layoutState(w),focused:w.id===desktop.active&&w.workspace===desktop.current};
   }
   return Object.freeze({windowCommands,manageWindow,catalog,choices,directory,state,open,share,release,run,tools,history,model,stop,view,
-    newWordcraft,wordcraft,
+    newWordcraft,wordcraft,newGridcraft,gridcraft,
     weather,cancelForecast,dismissPlaces,...(documents?{openDocument,beginFileInput,dismissDocuments,leaveModel}:{})});
 }
 

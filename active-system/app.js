@@ -1504,10 +1504,10 @@ class Desktop {
     // A delayed tool request must not disturb a different foreground app.
     const fromFiles=app==='text'&&source?.app==='files'&&this.active===source.id&&
       this.windows.includes(source)&&source.workspace===this.current&&!source.minimized&&!source.rolled&&accountWindow(source);
-    const word=app==='wordcraft'&&beside?.app==='qcodex'&&typeof claimWordCompanion==='function'&&
-      claimWordCompanion(source,this,beside);
-    const background=word&&(beside.workspace!==this.current||beside.id!==this.active);
-    if(beside&&(!word&&((this.active!==beside.id&&!fromFiles)||beside.workspace!==this.current)||
+    const companion=(app==='wordcraft'||app==='gridcraft')&&beside?.app==='qcodex'&&typeof claimEditorCompanion==='function'&&
+      claimEditorCompanion(source,this,beside,app);
+    const background=companion&&(beside.workspace!==this.current||beside.id!==this.active);
+    if(beside&&(!companion&&((this.active!==beside.id&&!fromFiles)||beside.workspace!==this.current)||
        !this.windows.includes(beside)||beside.minimized||beside.rolled||!accountWindow(beside)))return null;
     if(!enabledApp(app)){feedback('This app is not enabled in this test release.');return null;}
     if(app==='motion-studio'&&!signedInSubject()){feedback('Sign in to use Motion Studio.');return null;}
@@ -1528,10 +1528,10 @@ class Desktop {
     const names={moodle:'Classes','account-management':'Account Management','ledger':'Ledger','image-studio':'Image Studio','gpu-text':'GPU Text','mailcraft':'MailCraft','metriccraft':'MetricCraft',freedawm:'FreeDAWm',lovecraft:'LoveCraft','remote-desktop':'Remote Desktop','rustirc':'RustIRC','open-webui':'Open WebUI','ai-chat':'AI Chat','assistant':'Assistant','webos-chat':'WebOS Chat','gpu-monitor':'GPU Monitor','projectcraft':'ProjectCraft','riscv-rust':'RISC-V Machine Lab','esp32sim':'ESP32 Firmware Lab','softfpga':'Virtual FPGA Board','circuit-lab':'Circuit Lab','opencadstudio':'OpenCADStudio','picasso-suite':'Picasso Suite','align':'Align','earthcraft':'EarthCraft','textcraft':'TextCraft','suhina':'Suhina','retake':'Retake','pro-wave':'Pro Wave','oxiguitar':'OxiGuitar','mixstudio':'MixStudio','lemon-studio':'Lemon Studio','honeydew':'Honeydew','procraft':'ProCraft','pixelcraft':'PixelCraft','chromaforge':'LightCraft Classic','firecraft':'FireCraft','oxybrush':'OxyBrush','humanmotioncraft':'HumanMotionCraft','hdl-workbench':'HDL Workbench',tracedraw:'TraceDraw',scriobh:'Scríobh',mathcraft2:'MathCraft2',subcraft:'SubCraft',transit:'Transit',paintcraft:'PaintCraft','paint-rs':'Paint.RS',cuepool:'CuePool',matcraft:'MatCraft',...integratedEditorNames,clothcraft:'ClothCraft',notecraft:'NoteCraft','i-success':'I-SUCCESS',narrator:'Narrator',...drakonApps,...learningGames,mathcraft:'MathCraft',weather:'Weather','weather-maps':'Weather Maps',wordcraft:'WordCraft',pdfcraft:'PdfCraft',gridcraft:'GridCraft',deckcraft:'DeckCraft',photocraft:'PhotoCraft',vectorcraft:'VectorCraft',figcraft:'FigCraft',anicraft:'AniCraft',lightcraft:'LightCraft',designcraft:'DesignCraft',soundcraft:'SoundCraft',filmcraft:'FilmCraft',effectcraft:'EffectCraft',cadcraft:'CADCraft',texturecraft:'TextureCraft',materialcraft:'MaterialCraft',sketchcraft:'SketchCraft',solidcraft:'SolidCraft',pcbcraft:'PCBCraft',fieldcraft:'FieldCraft',microduck:'Microduck','falling-blocks':'Falling Blocks (preview)','owl-companion':'Owl Companion (preview)','physics-playground':'Physics Playground (preview)','snake-garden':'Snake Garden (preview)','clockwork-room':'Clockwork Room (preview)','chess-study':'Chess Study (preview)',solitaire:'Solitaire (preview)','sky-courier':'Sky Courier (preview)','marble-works':'Marble Works (preview)','stack-balance':'Stack & Balance (preview)','crystal-defense':'Crystal Defense (preview)','drone-circuit':'Drone Circuit (preview)','reactive-control-desk':'Reactive Control Desk (preview)','story-cards':'Story Cards (preview)','expression-puppet':'Expression Puppet (preview)','rhythm-garden':'Rhythm Garden (preview)','lantern-leap':'Lantern Leap (preview)','garden-defense':'Garden Defense (preview)','pocket-rally':'Pocket Rally (preview)','sling-targets':'Sling Targets (preview)','gravity-pinball':'Gravity Pinball (preview)','kinetic-relay':'Kinetic Relay (preview)','tabletop-bot-arena':'Tabletop Bot Arena (preview)','pocket-golf':'Pocket Golf (preview)','target-garden':'Target Garden (preview)','orbital-courier':'Orbital Courier (preview)','clockwork-quest':'Clockwork Quest (preview)','memory-garden':'Memory Garden (preview)',browser:'Browser',terminal:'Terminal — guest',files:'Home — Files',text:'Untitled — Text Editor','document-editor':'Untitled — Document Editor','pdf-viewer':'PDF Viewer',spreadsheet:'Untitled — Spreadsheet','data-explorer':'Data Explorer','audio-editor':'Audio Editor','gcode-preview':'G-code Preview','excalidraw':'Excalidraw','svg-editor':'SVG-edit','diagrams-net':'diagrams.net',notebook:'Python Notebook','arduino-simulator':'Arduino Simulator','pico-simulator':'Pico Simulator','analog-workbench':'Analog Workbench','circuitjs':'Circuit Simulator','jsketcher':'jSketcher','electronics-design':'Electronics Design','digital-logic':'Digital Logic','embroidery-studio':'Embroidery Studio','stitch-converter':'Stitch Converter',replicad:'Replicad','kiri-moto':'Kiri:Moto','mesh-tool':'Mesh:Tool','image-editor':'Image Editor',calculator:'Calculator',help:'Desktop help'};
     const offset=(this.nextId%5)*35;
     const width=this.workWidth(),height=this.viewport.clientHeight;
-    const w={id:this.nextId++,app,title:title||personal?.name||names[app]||applicationName(app),workspace:word?beside.workspace:this.current,
+    const w={id:this.nextId++,app,title:title||personal?.name||names[app]||applicationName(app),workspace:companion?beside.workspace:this.current,
       w:Math.min(app==='qcodex'?1000:820,Math.round(width*.8)),h:Math.min(app==='qcodex'?680:540,Math.round(height*.8))};
     // Only a window opened by the current phone app has a return target.
-    if(this.singleApp&&word)w.returnTo=beside.id;
+    if(this.singleApp&&companion)w.returnTo=beside.id;
     else if(this.singleApp && this.active!==null){
       const origin=this.windows.find(item=>item.id===this.active && !item.minimized &&
         item.workspace===this.current && accountWindow(item));
@@ -1543,9 +1543,9 @@ class Desktop {
     w.y=Math.min(80+offset,Math.floor((height-w.h)/2));
     this.toggleMaximize(w);
     if(personal)w.ownerSub=personal.ownerSub;
-    // Bind the signed-in companion while WordCraft loads. Its native adapter
+    // Bind the signed-in companion while the editor loads. Its native adapter
     // still has to register this owner before the editor can be linked.
-    if(word)w.ownerSub=beside.ownerSub;
+    if(companion)w.ownerSub=beside.ownerSub;
     if(['moodle','open-webui','ai-chat','assistant','qcodex','account-management','webos-chat','remote-desktop','turnover','town-clerk','motion-studio','mailcraft','ledger','gpu-text','image-studio'].includes(app))w.ownerSub=signedInSubject();
     const paired=beside&&(!background||beside.workspace!==this.current)&&this.placeCompanion(beside,w);
     this.windows.push(w);

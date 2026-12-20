@@ -65,16 +65,41 @@ function editor(id,path,app='wordcraft',account=owner,writer=false) {
       return {path:t.file.path,dirty:false,review:{details:'Insert one word',rows:[],mutation:true}};
     },onInput:(handler,signal)=>t.input.addEventListener('change',handler,{signal})};
   if(writer){
+    if(app==='gridcraft'){
+      t.actions=[];
+      for(const id of craftTools.gridcraft)
+        scope.register({id,description:'Fixture workbook action'},()=>{throw Error('wrong writer path')});
+    }
     bridge.mcp=async(args,signal)=>{
-      const grant=control.claimCraftReview(signal,'wordcraft-mcp',args);
+      const command=app+'-mcp';
+      if(app==='gridcraft')check(!control.claimCraftReview(signal,'wordcraft-mcp',args));
+      const grant=control.claimCraftReview(signal,command,args);
       check(grant?.writer===t.writer);
-      check(!control.claimCraftReview(signal,'wordcraft-mcp',args));
+      check(!control.claimCraftReview(signal,command,args));
       check(!Object.hasOwn(args.arguments,'doc'));
-      if(t.waiting){t.waiting.entered=true;await t.waiting.promise}
+      if(t.waiting){t.waiting.entered=true;t.waiting.started?.release();await t.waiting.promise}
       grant.check();
       if(t.changed){
         t.changed=false;grant.finish();
         return {status:'document-changed',applied:false};
+      }
+      if(app==='gridcraft'){
+        const {name,arguments:input}=args;
+        check(!Object.hasOwn(input,'window'));
+        t.actions.push(args);
+        if(name==='save_workbook'){
+          const path=input.path?.slice(11)??t.file.path;
+          check(path);
+          grant.saved();
+          if(path!==t.file.path){
+            t.file={path};
+            window.dispatchEvent(new Event('webos:craft-windows'));
+          }
+          return {status:'saved',savedPath:path,isError:false,content:[{type:'text',text:'Saved'}]};
+        }
+        if(name==='set_cell'){t.text=input.input;t.version++;}
+        grant.finish();
+        return {content:[{type:'text',text:t.text}],isError:false,binding:'private fixture binding'};
       }
       if(args.name==='save_document'){
         grant.saved();
@@ -690,6 +715,137 @@ with sync_playwright() as pw:
       switchTo(0,1);
     }""")
     print('PASS WordCraft MCP blank, exact target, human typing, other workspace, stale input, one-use and Stop')
+    js("""async()=>{
+      const lifetime=new AbortController();
+      const scoped=qcodexDesktop(host,currentSession,{signal:lifetime.signal,notify(){}});
+      const request=name=>Object.freeze({tool:'mcp__gridcraft__'+name,
+        operation:'op_'+crypto.randomUUID().replaceAll('-','')});
+      const current=()=>scoped.state().linked?.link;
+      const fresh=(token=request('new_workbook'))=>scoped.newGridcraft(signal,token);
+      const invoke=(name,args={},token=request(name),id=current(),cancel=signal)=>
+        scoped.gridcraft(id,name,args,cancel,token);
+      const set=(input,token,id,cancel)=>invoke('set_cell',{cell:'A1',input},token,id,cancel);
+      const launch=desktop.launch;
+      applicationIds.GridCraft='gridcraft';
+      desktopMenu.push({name:'GridCraft'});
+      switchTo(0,1);
+      const second=editor(55,'Documents/Elsewhere.xlsx','gridcraft',owner,true);
+      let sheet,unexpected=0;
+      try{
+        const forbidden=()=>{unexpected++;throw Error('unexpected launch')};
+        desktop.launch=forbidden;
+        await rejected(fresh);
+        scoped.model('grid','choice',{limit:{check:()=>({folder:'North'})}});
+        await rejected(fresh);
+        scoped.model('grid','fresh',{limit:{check:()=>({ordinary:true})}});
+        desktop.launch=()=>second.w;
+        await rejected(fresh);
+        second.w.workspace=1;
+        desktop.launch=app=>{
+          check(app==='gridcraft'&&!sheet);
+          sheet=editor(54,null,app,owner,true);
+          return sheet.w;
+        };
+        const create=request('new_workbook'),opened=await fresh(create);
+        desktop.launch=forbidden;
+        check(opened.app==='gridcraft'&&opened.linked&&opened.window==='54'&&opened.status==='Ready');
+        check(scoped.state().linked.path==='Untitled'&&scoped.state().linked.separateCursor);
+        check(scoped.tools(current()).length===6);
+        await rejected(fresh);
+        await rejected(()=>scoped.share('55',signal));
+        await rejected(()=>scoped.wordcraft(current(),'get_text',{},signal,
+          Object.freeze({...request('get_text'),tool:'mcp__wordcraft__get_text'})));
+        await rejected(()=>set('wrong token',request('read_range')));
+        await rejected(()=>set('unfrozen',{...request('set_cell')}));
+        await rejected(()=>invoke('get_cell',{cell:'A1',doc:55}));
+        await rejected(()=>invoke('get_cell',{cell:'A1',window:55}));
+        const spent=request('set_cell');
+        await rejected(()=>set('stale link',spent,'other'));
+        await rejected(()=>set('retry',spent));
+        check(!sheet.actions.length&&!second.actions.length);
+
+        const token=request('set_cell'),initial=current();
+        await set('Initial',token);
+        await rejected(()=>set('replay',token));
+        check(sheet.text==='Initial'&&sheet.actions.length===1);
+        const hold=async(input,cancel)=>{
+          const wait=sheet.waiting=arm();
+          wait.started=arm();
+          const pending=set(input,undefined,current(),cancel).then(value=>({value}),e=>({error:e.message}));
+          await Promise.race([wait.started.promise,pending]);
+          check(wait.entered&&scoped.state().busy,'writer did not reach held command');
+          return ()=>{sheet.waiting=null;wait.release();return pending;};
+        };
+        let finish=await hold('Background');
+        switchTo(1,55);
+        await rejected(()=>set('overlap'));
+        check(!(await finish()).error&&sheet.text==='Background'&&current()===initial);
+        check((await invoke('get_cell',{cell:'A1'})).content[0].text==='Background');
+        check(desktop.current===1&&desktop.active===55&&!second.actions.length);
+        switchTo(0,54);
+        finish=await hold('stale');
+        sheet.text='Human edit';sheet.version++;sheet.changed=true;
+        sheet.input.dispatchEvent(new Event('change'));
+        const conflict=(await finish()).value;
+        check(conflict.applied===false&&conflict.status==='document-changed'&&current()!==initial);
+        check(conflict.link===current()&&!conflict.current&&sheet.text==='Human edit');
+        await rejected(()=>set('old',request('set_cell'),initial));
+        check((await invoke('read_range',{range:'A1'})).content[0].text==='Human edit');
+
+        // Existing shell shortcuts use the reviewed writer, with no grant for
+        // an arbitrary native operation. The private file binding stays local.
+        for(const [id,args,name,params] of [
+          ['grid-read-cells',{range:'A1'},'read_range',{range:'A1',formatted:true,formulas:false}],
+          ['grid-set-cell',{cell:'A1',input:'Manual'},'set_cell',{cell:'A1',input:'Manual'}],
+          ['grid-set-cells',{range:'B1:C1',values:[['1','2']]},'write_range',{range:'B1:C1',values:[['1','2']],parse:true}],
+          ['grid-format-cells',{range:'B1',style:'bold',enabled:true},'format_range',{range:'B1',bold:true}],
+          ['grid-select-cells',{range:'C1'},'select',{range:'C1'}],
+          ['grid-history',{direction:'undo'},'undo',{}],['grid-history',{direction:'redo'},'redo',{}]
+        ]){
+          const n=sheet.actions.length;
+          const answer=await scoped.run(current(),id,args,signal);
+          check(answer.isError===false&&!Object.hasOwn(answer,'binding'));
+          check(sheet.actions.length===n+1&&sheet.actions[n].name===name&&
+            JSON.stringify(sheet.actions[n].arguments)===JSON.stringify(params),id);
+        }
+        await rejected(()=>scoped.run(current(),'save_workbook',{},signal));
+        const controller=new AbortController(),prior=current();
+        finish=await hold('cancelled',controller.signal);
+        controller.abort();
+        check((await finish()).error&&current()&&current()!==prior&&sheet.text==='Manual');
+        await rejected(()=>set('old link',request('set_cell'),prior));
+        const path='Documents/Costs.xlsx';
+        const saved=await invoke('save_workbook',{path:'/workspace/'+path});
+        check(saved.status==='saved'&&saved.savedPath===path&&!current()&&!craftOwners.has(sheet.w));
+        await rejected(()=>fresh(create));
+        check(!unexpected,'a refused request attempted a launch');
+        const join=async()=>{scoped.choices();await scoped.share('54',signal);check(current());};
+        await join();
+        const retained=current();
+        check((await invoke('save_workbook')).savedPath===path&&current()===retained);
+        for(const reason of ['replace','move','thread','stop']){
+          if(!current())await join();
+          finish=await hold('too late');
+          if(reason==='replace')sheet.file={path};
+          if(reason==='move')sheet.w.workspace=1;
+          if(reason==='thread')scoped.model('next','resume');
+          if(reason==='stop')scoped.stop();
+          switchTo(1,55);
+          sheet.w.workspace=0;
+          switchTo(0,1);
+          check((await finish()).error&&!current()&&sheet.text==='Manual'&&!second.actions.length,reason);
+        }
+      }finally{
+        scoped.stop();lifetime.abort();desktop.launch=launch;
+        desktopMenu.pop();delete applicationIds.GridCraft;
+        for(const item of [sheet,second])if(item){
+          item.dispose();item.node.remove();
+          desktop.windows=desktop.windows.filter(w=>w!==item.w);
+        }
+        switchTo(0,1);
+      }
+    }""")
+    print('PASS GridCraft MCP creation, exact writer, workspace switch, human edit, shortcuts, cancellation and save adoption')
     # This copy of the adapter gets a controlled Files inventory. Both locations
     # have the same content hash and separate account revision identities.
     js("""async()=>{
