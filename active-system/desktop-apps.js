@@ -1105,9 +1105,10 @@ function editorReturn(host,w,signal){
 function craftActivity(id,args,done=false){
   const where=args.cell||args.range;
   switch(id){
-    case 'history':case 'word-history':case 'grid-history':case 'pdf-history':case 'cad-history':
+    case 'history':case 'word-history':case 'grid-history':case 'cad-history':
       return args.direction==='undo'?(done?'Undid the last change':'Undoing the last change…'):
         (done?'Redid the change':'Redoing the change…');
+    case 'pdfcraft-mcp':return done?'PdfCraft finished':'PdfCraft is working…';
     case 'deckcraft-mcp':return done?'DeckCraft finished':'DeckCraft is working…';
     case 'gridcraft-mcp':return done?'GridCraft finished':'GridCraft is working…';
     case 'wordcraft-mcp':return done?'WordCraft finished':'WordCraft is working…';
@@ -1126,9 +1127,6 @@ function craftActivity(id,args,done=false){
     case 'cad-rectangle':return done?'Drew a rectangle':'Drawing a rectangle…';
     case 'cad-dimension':return done?'Added a dimension':'Adding a dimension…';
     case 'cad-fit':return done?'Fit the drawing to the window':'Fitting the drawing…';
-    case 'pdf-inspect-pages':return done?'Read page details':'Reading page details…';
-    case 'pdf-go-to-page':return (done?'Showing page ':'Opening page ')+args.page;
-    case 'pdf-rotate-page':return (done?'Rotated page ':'Rotating page ')+args.page+' '+args.direction;
     case 'notebook-read':return done?'Read the selected cell':'Reading the selected cell…';
     case 'notebook-write':return done?'Changed the selected cell':'Changing the selected cell…';
     case 'notebook-run':return done?'Started the selected cell':'Running the selected cell…';
@@ -1337,7 +1335,7 @@ function installLiveEditing({host,ctx,resource,thread,current,tools,settings,hel
       }
       if(w.app==='wordcraft')card.append(help('Text shared with chat may include hidden text or tracked changes.'));
       if(w.app==='gridcraft'&&file.path)card.append(help('AutoSave can update this workbook, including changes you undo or redo.'));
-      if(w.app==='pdfcraft')card.append(help('Share page details, turn pages and rotate a page. Text and images stay private.'));
+      if(w.app==='pdfcraft')card.append(help('Share PDF contents and page previews. PdfCraft can edit pages and save a separate copy.'));
       if(w.app==='notebook')card.append(help('Chat can read, replace and run the selected Python cell and read its text output. Code runs with the notebook’s access to your browser and files.'));
       if(w.app==='terminal-arm64')card.append(help('Chat can read the terminal screen and send commands to this browser session. Commands can change or delete your WebOS Files in /workspace.'));
       if(isProgram(w.app))card.append(help('Allow this chat until you stop or switch chats. Keep private data off screen. Stop blocks new actions. Code already running can continue.'));
@@ -1587,7 +1585,7 @@ const craftTools=Object.freeze({
   // DeckCraft has a private terminal writer only, no generic editor actions.
   deckcraft:[],
   gridcraft:['grid-read-cells','grid-set-cell','grid-set-cells','grid-format-cells','grid-select-cells','grid-history'],
-  pdfcraft:['pdf-inspect-pages','pdf-go-to-page','pdf-rotate-page','pdf-history'],
+  pdfcraft:[],
   cadcraft:['cad-inspect','cad-line','cad-circle','cad-rectangle','cad-dimension','cad-fit','cad-history'],
   notebook:['notebook-read','notebook-write','notebook-run','notebook-output'],
   'terminal-arm64':['terminal-send','terminal-read']
@@ -1595,9 +1593,9 @@ const craftTools=Object.freeze({
 const isProgram=id=>id==='notebook'||id==='terminal-arm64';
 const isCraftApp=id=>Object.hasOwn(craftTools,id);
 // Only qcodex has command clients for these editors. The chats can still launch them.
-const chatEditor=id=>id!=='cadcraft'&&id!=='deckcraft'&&isCraftApp(id);
+const chatEditor=id=>id!=='cadcraft'&&id!=='deckcraft'&&id!=='pdfcraft'&&isCraftApp(id);
 const craftHints=Object.freeze({
-  wordcraft:'Live text editing',gridcraft:'Live cell editing',deckcraft:'Live slide editing',pdfcraft:'Live page rotation',
+  wordcraft:'Live text editing',gridcraft:'Live cell editing',deckcraft:'Live slide editing',pdfcraft:'Live PDF editing',
   notebook:'Read, edit and run Python', 'terminal-arm64':'Type and read in the browser'
 });
 const reviewCraft=c=>isCraftApp(c.appId)&&craftTools[c.appId].includes(c.id);
@@ -2003,7 +2001,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   const here=(w,workspace)=>w&&w.workspace===workspace&&
     w.ownerSub===owner&&desktop.windows.includes(w);
   const home=workspace=>connected()&&here(source,workspace);
-  const writerSaves={wordcraft:'save_document',gridcraft:'save_workbook',deckcraft:'save_presentation'};
+  const writerSaves={wordcraft:'save_document',gridcraft:'save_workbook',deckcraft:'save_presentation',pdfcraft:null};
   const writerApp=app=>Object.hasOwn(writerSaves,app);
   const together=(w,workspace)=>home(workspace)&&here(w,workspace)&&writerApp(w.app)&&
     typeof craftEditors.get(w)?.openWriter==='function';
@@ -2024,9 +2022,9 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     if(!connected()||!w||w.workspace!==source.workspace||w.ownerSub!==owner||!editable(w.app)||
        !here(w,source.workspace))return;
     const editor=craftEditors.get(w);
-    // DeckCraft has no legacy command path. A partially mounted editor
+    // DeckCraft and PdfCraft have no legacy command path. A partially mounted editor
     // cannot be listed for use, opened as ready or linked by window ID.
-    if(w.app==='deckcraft'&&(typeof editor?.mcp!=='function'||typeof editor.openWriter!=='function'))return;
+    if(['deckcraft','pdfcraft'].includes(w.app)&&(typeof editor?.mcp!=='function'||typeof editor.openWriter!=='function'))return;
     const file=editor?.resource();
     if(!file||file.path!=null&&(typeof file.path!=='string'||!file.path.trim()||unsafeFileLabel.test(file.path)))return;
     return {w,editor,file};
@@ -2077,7 +2075,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       // A closing or still-mounting adapter must not hide other windows.
       try{target=candidate(w);stamp=target?.editor.stamp();}catch{target=null;}
       // This editor uses the private writer in place of generic commands.
-      const slides=w.app==='deckcraft'&&!!target;
+      const privateWriter=['deckcraft','pdfcraft'].includes(w.app)&&!!target;
       if(human){
         row.name=craftNames[w.app]||menu.get(w.app)||w.app;
         row.path=target?.file.path||(typeof displayedWindowTitle==='function'&&displayedWindowTitle(w))||w.title||row.name;
@@ -2090,13 +2088,13 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
         else row.reason='Weather not ready';
       }
       else if(!editable(w.app))row.reason='No editor controls';
-      else if(!target||!stamp||!(slides||ids?.size))row.reason='Editor not ready';
+      else if(!target||!stamp||!(privateWriter||ids?.size))row.reason='Editor not ready';
       else if(craftOwners.has(w)&&!row.linked){row.busy=true;row.reason='In use elsewhere';}
       else if(linked&&!row.linked)row.reason='Another editor linked';
       else{
-        const read=slides||ids.has(craftTools[w.app][0]);
-        const write=slides||[...ids].some(id=>['insert-text','format-selection','grid-set-cell','grid-set-cells',
-          'grid-format-cells','pdf-rotate-page','cad-line','cad-rectangle','cad-circle','cad-dimension'].includes(id));
+        const read=privateWriter||ids.has(craftTools[w.app][0]);
+        const write=privateWriter||[...ids].some(id=>['insert-text','format-selection','grid-set-cell','grid-set-cells',
+          'grid-format-cells','cad-line','cad-rectangle','cad-circle','cad-dimension'].includes(id));
         row.access=write?(read?'read-write':'write'):read?'read':'none';
         if(row.access==='none')row.reason='No document tools';
         else{
@@ -2127,7 +2125,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   function state(){
     const g=grant?.valid()?grant:null;
     return {paused:false,notice,busy:!!operation,forecast:!!operation?.forecast,choices:placeChoices,documents:locations?.display,linked:g?{app:g.w.app,window:String(g.w.id),
-      name:craftNames[g.w.app],path:g.file.path||'Untitled',link:g.link,...(g.writer?{separateCursor:true}:{})}:null};
+      name:craftNames[g.w.app],path:g.file.path||'Untitled',link:g.link,...(g.writer?(g.w.app==='pdfcraft'?{sharedView:true}:{separateCursor:true}):{})}:null};
   }
   function end(message){
     dismissPlaces();
@@ -2744,7 +2742,8 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       if(beside&&foreground()&&desktop.placeCompanion(source,w))desktop.render();
       highlight(w);
       if(!g.valid()){g.end('The window changed. Live editing stopped.');stale();}
-      notice=shared?(w.app==='deckcraft'?'DeckCraft keeps your cursor separate. Check the history mode before using Undo.':
+      notice=shared?(w.app==='pdfcraft'?'You and qcodex share the page view. Save a copy to keep the original.':
+        w.app==='deckcraft'?'DeckCraft keeps your cursor separate. Check the history mode before using Undo.':
         w.app==='gridcraft'?'You can edit too. GridCraft keeps your selection separate.':'You can type too. The flag marks qcodex’s cursor.'):'Editor connected. Use × to disconnect.';
       notifyCraftWindows();
       return state().linked;
@@ -2799,6 +2798,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     return {app,window:linked.window,linked:true,status:result.status};
   }
   const wordcraft=(...args)=>writerCommand('wordcraft',...args);
+  const pdfcraft=(...args)=>writerCommand('pdfcraft',...args);
   const deckcraft=(...args)=>writerCommand('deckcraft',...args);
   const gridcraft=(...args)=>writerCommand('gridcraft',...args);
   function writerCommand(app,linkId,name,input,cancel,request){
@@ -2814,7 +2814,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     if(app==='deckcraft'&&(Object.hasOwn(args,'doc')||Object.hasOwn(args,'window')))stale();
     if(Object.hasOwn(args,'doc')&&args.doc!==Number(g.w.id))stale();
     delete args.doc;
-    if(app==='gridcraft'&&Object.hasOwn(args,'window'))stale();
+    if(['gridcraft','pdfcraft'].includes(app)&&Object.hasOwn(args,'window'))stale();
     return runWriter(g,linkId,app+'-mcp',{name,arguments:args},cancel);
   }
   function runWriter(g,linkId,id,args,cancel){
@@ -2839,7 +2839,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
         let completed=false,saved=false;
         const craft={writer:g,check,finish(){check();completed=true;},
           saved(){
-            if(!mcp||params.name!==writerSaves[g.w.app]||completed)stale();
+            if(!mcp||!writerSaves[g.w.app]||params.name!==writerSaves[g.w.app]||completed)stale();
             check();
             completed=saved=true;
           }};
@@ -2854,7 +2854,8 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
           if(!completed||!result||result.error||mcp&&saved!==(result.status==='saved'))stale();
           const reply=JSON.stringify(result);
           const picture=mcp&&(g.w.app==='wordcraft'&&['render_page','screenshot'].includes(params.name)||
-            g.w.app==='deckcraft'&&['render_slide','screenshot'].includes(params.name));
+            g.w.app==='deckcraft'&&['render_slide','screenshot'].includes(params.name)||
+            g.w.app==='pdfcraft'&&['page_render','render_preview','model_render','comment_image_preview','ui_screenshot'].includes(params.name));
           if(reply.length>(picture?4*1024*1024:65536)) {
             if(mcp)return {isError:true,content:[{type:'text',text:'Result too large. Check the draft before continuing. Do not repeat an edit.'}]};
             stale();
@@ -2892,6 +2893,10 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
         }
         g.link=link(g.w);
         const changed=result.status==='document-changed';
+        if(g.w.app==='pdfcraft'){
+          notice='The PDF changed. Inspect the current PDF again before editing.';
+          return {...result,link:g.link,next:notice};
+        }
         if(g.w.app==='deckcraft'){
           notice='The presentation changed. Check the current slide before editing again.';
           return {...result,link:g.link,next:'Inspect this presentation again before editing.'};
@@ -2917,6 +2922,16 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   async function run(linkId,id,args,cancel){
     const g=grant;
     if(!g?.valid()||linkId!==g.link)throw Error('This link is no longer active. Check webos windows.');
+    // Shell shortcuts only. The tool registry uses one-use writer requests.
+    if(g.writer&&g.w.app==='pdfcraft'){
+      if(!['doc_inspect','edit_undo','edit_redo'].includes(id)||!args||typeof args!=='object'||
+         Array.isArray(args)||Reflect.ownKeys(args).length!==1||
+         Object.getOwnPropertyDescriptor(args,'doc')?.value!==Number(g.w.id))stale();
+      const result=await runWriter(g,linkId,'pdfcraft-mcp',{name:id,arguments:{}},cancel);
+      if(result.applied===false)return {status:result.status,link:result.link,next:result.next};
+      if(typeof result.isError!=='boolean'||!Array.isArray(result.content))stale();
+      return {content:result.content,isError:result.isError};
+    }
     if(!craftTools[g.w.app].includes(id))throw Error('Unsupported action for this editor.');
     if(g.writer&&g.w.app==='gridcraft'){
       // Preserve the shell's six original shortcuts. Validate their smaller
@@ -3012,6 +3027,10 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   function history(direction,event){
     if(!event.isTrusted||!grant?.valid()||operation||!['undo','redo'].includes(direction))return;
     // A user-initiated history step invalidates in-flight model arguments.
+    if(grant.writer&&grant.w.app==='pdfcraft'){
+      grant.link=link(grant.w);
+      return run(grant.link,'edit_'+direction,{doc:Number(grant.w.id)},lifetime);
+    }
     const id=craftTools[grant.w.app].find(c=>c.endsWith('-history'));
     if(!id)return;
     grant.link=link(grant.w);
@@ -3141,7 +3160,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     return {window:String(w.id),app:w.app,...layoutState(w),focused:w.id===desktop.active&&w.workspace===desktop.current};
   }
   return Object.freeze({windowCommands,manageWindow,catalog,choices,directory,state,open,share,release,run,tools,history,model,stop,view,
-    newWordcraft,wordcraft,newGridcraft,gridcraft,newDeckcraft,deckcraft,
+    newWordcraft,wordcraft,newGridcraft,gridcraft,newDeckcraft,deckcraft,pdfcraft,
     weather,cancelForecast,dismissPlaces,...(documents?{openDocument,beginFileInput,dismissDocuments,leaveModel}:{})});
 }
 

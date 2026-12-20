@@ -65,6 +65,7 @@ function editor(id,path,app='wordcraft',account=owner,writer=false) {
       return {path:t.file.path,dirty:false,review:{details:'Insert one word',rows:[],mutation:true}};
     },onInput:(handler,signal)=>t.input.addEventListener('change',handler,{signal})};
   if(writer){
+    if(app==='pdfcraft'){t.actions=[];t.angles=[0,0,0];t.copies=[];}
     if(app==='deckcraft')t.actions=[];
     if(app==='gridcraft'){
       t.actions=[];
@@ -73,8 +74,8 @@ function editor(id,path,app='wordcraft',account=owner,writer=false) {
     }
     bridge.mcp=async(args,signal)=>{
       const command=app+'-mcp';
-      if(app==='gridcraft'||app==='deckcraft')check(!control.claimCraftReview(signal,'wordcraft-mcp',args));
-      if(app==='deckcraft')check(!control.claimCraftReview(signal,command,{...args,name:'unrelated'}));
+      if(['gridcraft','deckcraft','pdfcraft'].includes(app))check(!control.claimCraftReview(signal,'wordcraft-mcp',args));
+      if(app==='deckcraft'||app==='pdfcraft')check(!control.claimCraftReview(signal,command,{...args,name:'unrelated'}));
       const grant=control.claimCraftReview(signal,command,args);
       check(grant?.writer===t.writer);
       check(!control.claimCraftReview(signal,command,args));
@@ -128,6 +129,35 @@ function editor(id,path,app='wordcraft',account=owner,writer=false) {
         if(name==='export')return {isError:false,content:[text({width:1,height:1,slide:input.slide,path:input.path})]};
         return {isError:false,content:[text({text:t.oversize?'X'.repeat(70000):t.text})]};
       }
+      if(app==='pdfcraft'){
+        const {name,arguments:input}=args;
+        check(!Object.hasOwn(input,'window'));
+        t.actions.push(args);
+        const text=value=>({type:'text',text:JSON.stringify(value)});
+        const doc={doc:42,dirty:t.version>1,historyMode:'Separate'};
+        const done=value=>({isError:false,content:[text(value)]});
+        if(name==='doc_save_copy'){
+          await rejected(()=>grant.saved());
+          grant.check();
+          t.copies.push({path:input.path,angles:t.angles.slice()});
+          grant.finish();
+          return {...done({doc:42,path:input.path,savedCopy:true,bytes:137}),status:'copied'};
+        }
+        if(name==='page_rotate'){
+          check(input.pages.length===1&&input.pages[0]===2&&input.degrees===90);
+          t.angles[1]+=90;t.version++;
+        }
+        grant.finish();
+        if(['page_render','render_preview','model_render','comment_image_preview','ui_screenshot'].includes(name)){
+          const data='iVBORw0KGgoA'+'A'.repeat(70000);
+          return {isError:false,content:[{type:'image',mimeType:'image/png',data},text({width:1,height:1})]};
+        }
+        if(name==='doc_list'||name==='doc_open')return done({documents:[doc],currentPage:1});
+        if(name==='doc_inspect')return done({document:doc,currentPage:2,pages:t.angles.map(rotation=>({rotation}))});
+        if(name==='edit_undo')return done({undone:'Rotate page',document:doc});
+        if(name==='edit_redo')return done({redone:'Rotate page',document:doc});
+        return done(t.oversize?'x'.repeat(70000):{count:1,matches:[{page:2}]});
+      }
       if(args.name==='save_document'){
         grant.saved();
         return {status:'saved',savedPath:t.file.path,content:[],isError:false};
@@ -140,7 +170,7 @@ function editor(id,path,app='wordcraft',account=owner,writer=false) {
       check(!request.aborted&&session.valid()&&offer.key===bridge.stamp());
       t.writer=session;
     };
-    if(app!=='deckcraft')scope.register({id:'read-document',description:'Read a page'},async(args,{signal})=>{
+    if(app!=='deckcraft'&&app!=='pdfcraft')scope.register({id:'read-document',description:'Read a page'},async(args,{signal})=>{
       const grant=control.claimCraftReview(signal,'read-document',args);
       check(grant?.writer===t.writer&&args.scope==='body');
       grant.check();
@@ -157,7 +187,7 @@ function editor(id,path,app='wordcraft',account=owner,writer=false) {
     grant.finish(bridge.stamp(),await bridge.capture());
     return {entityCount:id};
   });
-  if(app!=='deckcraft')scope.register({id:'insert-text',description:'Insert text'}, async(args,{signal})=>{
+  if(app!=='deckcraft'&&app!=='pdfcraft')scope.register({id:'insert-text',description:'Insert text'}, async(args,{signal})=>{
     const grant=control.claimCraftReview(signal,'insert-text',args);
     if(writer){
       check(grant?.writer===t.writer);
@@ -178,7 +208,7 @@ function editor(id,path,app='wordcraft',account=owner,writer=false) {
     grant.finish(bridge.stamp(),await bridge.capture());
     return {status:'inserted'};
   });
-  if(app!=='deckcraft')scope.register({id:'private',description:'Unrelated'},()=>{throw Error('unsupported operation')});
+  if(app!=='deckcraft'&&app!=='pdfcraft')scope.register({id:'private',description:'Unrelated'},()=>{throw Error('unsupported operation')});
   recordReviewVisibility(desktop,w);
   return t;
 }
@@ -410,10 +440,15 @@ with sync_playwright() as pw:
     print('PASS automatic launch, version, exact listed or picked editor, release and same-name replacement')
     js("""async()=>{
       const oldInput=red.file;
-      const readOnly=editor(81,'Read.pdf','pdfcraft');
-      const reader=registry.scope({windowId:'81',appId:'pdfcraft',owner,guardDocumentResults:true,isOpen:()=>true});
+      const readOnly=editor(81,'Read.xlsx','gridcraft');
+      const reader=registry.scope({windowId:'81',appId:'gridcraft',owner,guardDocumentResults:true,isOpen:()=>desktop.windows.includes(readOnly.w)});
       reader.bindDocument(()=>readOnly.life.signal);
-      reader.register({id:'pdf-inspect-pages',description:'Inspect pages'},()=>({}));
+      reader.register({id:'grid-read-cells',description:'Read cells'},()=>({}));
+      const legacy=editor(84,'Old.pdf','pdfcraft');
+      const older=registry.scope({windowId:'84',appId:'pdfcraft',owner,guardDocumentResults:true,isOpen:()=>desktop.windows.includes(legacy.w)});
+      older.bindDocument(()=>legacy.life.signal);
+      for(const id of ['pdf-inspect-pages','pdf-go-to-page','pdf-rotate-page','pdf-history'])
+        older.register({id,description:'Old PDF action'},()=>{throw Error('legacy route')});
       const extra=editor(82,'Elsewhere.xlsx','gridcraft');
       extra.w.workspace=1;
       const disabled=editor(83,'Unmounted.docx');
@@ -421,7 +456,11 @@ with sync_playwright() as pw:
       const peek=(id,rows=api.directory(true))=>rows.find(row=>row.window===String(id));
       const menu=api.directory(true);
       check(!peek(4,menu)&&!peek(1,menu),'self and other owner');
-      check(peek(81,menu).access==='read','read-only page tools');
+      check(peek(81,menu).access==='read'&&peek(81,menu).use,'read-only cell tools');
+      check(peek(84,menu).access==='none'&&!peek(84,menu).use,'legacy PDF cannot connect');
+      check(!api.choices().some(row=>row.window==='84'));
+      await rejected(()=>api.share('84',signal));
+      check(!link());
       check(peek(82,menu).access==='none'&&!peek(82,menu).use,'other workspace');
       check(peek(83,menu).access==='none','unmounted');
       check(peek(5,menu).access==='none','program controls excluded');
@@ -444,9 +483,9 @@ with sync_playwright() as pw:
       red.w.minimized=false;
       api.release(link());
       red.file=oldInput;
-      desktop.windows=desktop.windows.filter(w=>![81,82,83].includes(w.id));
-      for(const item of [readOnly,extra,disabled])item.node.remove();
-      check(!peek(81)&&!peek(82)&&!peek(83)&&!link());
+      desktop.windows=desktop.windows.filter(w=>![81,82,83,84].includes(w.id));
+      for(const item of [readOnly,extra,disabled,legacy]){item.dispose();item.node.remove();}
+      check(!peek(81)&&!peek(82)&&!peek(83)&&!peek(84)&&!link());
     }""")
     print('PASS windows, access, other workspace and owner, minimization, stale listing and close')
 
@@ -1021,6 +1060,146 @@ with sync_playwright() as pw:
       }
     }""")
     print('PASS DeckCraft MCP writer availability, exact link, separate cursor, no aliases, pictures, cancellation and save adoption')
+    js("""async()=>{
+      const lifetime=new AbortController();
+      const scoped=qcodexDesktop(host,currentSession,{signal:lifetime.signal,notify(){}});
+      const request=name=>Object.freeze({tool:'mcp__pdfcraft__'+name,
+        operation:'op_'+crypto.randomUUID().replaceAll('-','')});
+      const current=()=>scoped.state().linked?.link;
+      const invoke=(name,args={},token=request(name),id=current(),cancel=signal)=>
+        scoped.pdfcraft(id,name,args,cancel,token);
+      const doc=71,rotate={doc,pages:[2],degrees:90};
+      const turn=(token,id,cancel)=>invoke('page_rotate',rotate,token,id,cancel);
+      applicationIds.PdfCraft='pdfcraft';
+      desktopMenu.push({name:'PdfCraft'});
+      switchTo(0,1);
+      const source='Documents/Orchard.pdf';
+      const pdf=editor(doc,source,'pdfcraft',owner,true);
+      const second=editor(72,'Documents/Other.pdf','pdfcraft',owner,true);
+      const waiting=editor(73,'Documents/Offline.pdf','pdfcraft');
+      const row=id=>scoped.directory(true).find(r=>r.window===String(id));
+      const join=async()=>{
+        const choice=row(doc);
+        check(choice.path===source&&choice.access==='read-write'&&choice.use);
+        await choice.use(signal);
+        check(current());
+      };
+      try{
+        check(!chatEditor('pdfcraft')&&scoped.catalog().some(app=>app.id==='pdfcraft'&&app.editor));
+        check(!registry.list().some(entry=>entry.appId==='pdfcraft'));
+        const partial=craftEditors.get(waiting.w);
+        for(const part of [null,'mcp','openWriter']){
+          if(part)partial[part]=()=>{throw Error('incomplete writer')};
+          check(row(73).access==='none'&&!row(73).use);
+          check(!scoped.choices().some(r=>r.window==='73'));
+          await rejected(()=>scoped.share('73',signal));
+          check(!current()&&!craftOwners.has(waiting.w));
+          if(part)delete partial[part];
+        }
+        scoped.model('pdf','first');
+        const stale=row(doc);
+        pdf.version++;
+        await rejected(()=>stale.use(signal));
+        await join();
+        const linked=scoped.state().linked,first=current();
+        check(linked.sharedView&&!linked.separateCursor&&linked.path===source&&linked.window==='71');
+        check(scoped.tools(first).length===0&&row(doc).linked&&!row(72).use);
+        await rejected(()=>scoped.share('72',signal));
+        await rejected(()=>scoped.deckcraft(current(),'inspect_document',{},signal,
+          Object.freeze({...request('inspect_document'),tool:'mcp__deckcraft__inspect_document'})));
+        await rejected(()=>turn(request('doc_inspect')));
+        await rejected(()=>turn({...request('page_rotate')}));
+        for(const extra of [{doc:42},{doc:72},{doc:'71'},{window:71}])
+          await rejected(()=>invoke('page_rotate',{...rotate,...extra}));
+        const spent=request('page_rotate');
+        await rejected(()=>turn(spent,'wrong'));
+        await rejected(()=>turn(spent));
+        for(const id of ['pdf-inspect-pages','pdf-go-to-page','pdf-rotate-page','pdf-history','pdfcraft-mcp',
+          'page_rotate','doc_save_copy','undo_human_edit','text_find','grid-history'])
+          await rejected(()=>scoped.run(current(),id,{doc},signal));
+        for(const args of [{},{doc:72},{doc:'71'},{doc,path:'other'}])
+          await rejected(()=>scoped.run(current(),'doc_inspect',args,signal));
+        await scoped.history('undo',new Event('click'));
+        check(!pdf.actions.length&&!second.actions.length&&current()===first);
+
+        const contents=result=>JSON.parse(result.content.at(-1).text);
+        await invoke('doc_list');
+        await invoke('doc_inspect',{doc});
+        const search=await invoke('text_find',{doc,query:'Orchard'});
+        check(contents(search).matches[0].page===2);
+        const token=request('page_rotate');
+        await turn(token);
+        await rejected(()=>turn(token));
+        check(pdf.angles.join()==='0,90,0'&&pdf.actions.at(-1).arguments.pages[0]===2);
+        const copyPath='/workspace/Documents/Orchard copy.pdf';
+        const copy=request('doc_save_copy'),save=()=>invoke('doc_save_copy',{doc,path:copyPath},copy);
+        const receipt=await save();
+        check(receipt.status==='copied'&&contents(receipt).path===copyPath&&contents(receipt).savedCopy);
+        await rejected(save);
+        check(current()===first&&craftOwners.has(pdf.w)&&pdf.file.path===source&&pdf.copies.length===1);
+        for(const name of ['doc_inspect','edit_undo','edit_redo']){
+          const result=await scoped.run(current(),name,{doc},signal);
+          const sent=pdf.actions.at(-1);
+          check(result.isError===false&&result.content.length===1&&sent.name===name&&!Object.keys(sent.arguments).length);
+        }
+        for(const [name,args] of [['page_render',{doc,page:2}],['model_render',{doc,page:1}],
+          ['render_preview',{doc,page:2}],['comment_image_preview',{doc,id:'item'}],['ui_screenshot',{}]]){
+          const image=await invoke(name,args);
+          check(!image.isError&&image.content[0].type==='image'&&image.content[0].data.length>65536);
+        }
+        pdf.oversize=true;
+        check((await invoke('text_find',{doc,query:'Orchard'})).isError===true);
+        pdf.oversize=false;
+
+        const hold=async cancel=>{
+          const wait=pdf.waiting=arm();
+          wait.started=arm();
+          const pending=turn(undefined,current(),cancel).then(value=>({value}),e=>({error:e.message}));
+          await Promise.race([wait.started.promise,pending]);
+          check(wait.entered&&scoped.state().busy);
+          return ()=>{pdf.waiting=null;wait.release();return pending;};
+        };
+        second.w.workspace=1;
+        let finish=await hold();
+        switchTo(1,72);
+        await rejected(()=>turn());
+        check(!(await finish()).error&&pdf.angles.join()==='0,180,0'&&current()===first);
+        check(desktop.current===1&&desktop.active===72&&!second.actions.length);
+        switchTo(0,71);
+        finish=await hold();
+        pdf.angles[0]=90;pdf.version++;pdf.changed=true;
+        pdf.input.dispatchEvent(new Event('change'));
+        const changed=(await finish()).value;
+        check(changed.applied===false&&changed.status==='document-changed'&&changed.link===current());
+        check(current()!==first&&pdf.angles.join()==='90,180,0'&&pdf.copies[0].angles.join()==='0,90,0');
+        await rejected(()=>turn(request('page_rotate'),first));
+        check(contents(await invoke('doc_inspect',{doc})).pages[0].rotation===90);
+        const controller=new AbortController(),prior=current();
+        finish=await hold(controller.signal);
+        controller.abort();
+        check((await finish()).error&&current()&&current()!==prior&&pdf.angles.join()==='90,180,0');
+        for(const reason of ['replace','move','thread','stop']){
+          if(!current())await join();
+          finish=await hold();
+          if(reason==='replace')pdf.file={path:source};
+          if(reason==='move')pdf.w.workspace=1;
+          if(reason==='thread')scoped.model('other','resume');
+          if(reason==='stop')scoped.stop();
+          switchTo(1,72);
+          pdf.w.workspace=0;
+          switchTo(0,1);
+          check((await finish()).error&&!current()&&pdf.angles.join()==='90,180,0'&&!second.actions.length,reason);
+        }
+      }finally{
+        scoped.stop();lifetime.abort();desktopMenu.pop();delete applicationIds.PdfCraft;
+        for(const item of [pdf,second,waiting]){
+          item.dispose();item.node.remove();
+          desktop.windows=desktop.windows.filter(w=>w!==item.w);
+        }
+        switchTo(0,1);
+      }
+    }""")
+    print('PASS PdfCraft MCP shared view, one-use grants, exact PDF, separate copy, shell controls, images and staleness')
     # This copy of the adapter gets a controlled Files inventory. Both locations
     # have the same content hash and separate account revision identities.
     js("""async()=>{
