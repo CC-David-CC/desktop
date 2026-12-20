@@ -866,7 +866,8 @@ class Desktop {
       if(this.phoneApp && !control)caption?.insertBefore(locationControl(true),caption.querySelector('.window-controls'));
       else if(!this.phoneApp)control?.remove();
       if(previewApps.has(w.app))win.inert=!previewEnabled(w.app);
-      win.classList.toggle('focused',this.active===w.id);win.classList.toggle('rolled',!this.singleApp&&!!w.rolled);
+      this.setWindowFocus(win,this.active===w.id);
+      win.classList.toggle('rolled',!this.singleApp&&!!w.rolled);
       win.querySelector('.caption-text').textContent=displayedWindowTitle(w);win.setAttribute('aria-label',displayedWindowTitle(w));
       const roll=win.querySelector('.window-controls button');roll.setAttribute('aria-label',w.rolled?'Unroll':'Roll up');roll.title=w.rolled?'Unroll':'Roll up';
       roll.querySelector('path').setAttribute('d',w.rolled?'M5 9 L12 16 L19 9':'M5 16 L12 9 L19 16');
@@ -882,17 +883,55 @@ class Desktop {
     return apps.length?[{name:'YOUR APP HERE',icon:'prototype-canvas',children:apps.map(entry=>({name:entry.name,icon:entry.icon,action:()=>this.launch(entry.id)}))},...menu]:menu;
   }
   appAvailable(id){return enabledApp(id);}
+  setWindowFocus(win,focused){
+    win.classList.toggle('focused',focused);
+    // Dragging cancels the browser's default focus change. Release xterm's
+    // keyboard immediately, including Ctrl+C, without touching PTY traffic.
+    const input=win.shellInput;
+    if(!input)return;
+    if(!focused&&document.activeElement===input)input.blur();
+    // A shell that completes startup in the background must not take focus.
+    input.inert=!focused;
+  }
   // The browser delivers typing to an editor frame, not its parent window.
   // Remember only the input in that mounted window. Never move an editor
   // selection, transfer a command or steal focus on a background event.
   trackWorkspaceInput(w,win){
-    if(!['qcodex','wordcraft','gridcraft','pdfcraft','cadcraft'].includes(w.app))return;
+    const terminal=['terminal','terminal-arm64','qcodex'].includes(w.app);
+    if(!terminal&&!['wordcraft','gridcraft','pdfcraft','cadcraft'].includes(w.app))return;
     const visible=()=>win.isConnected&&!win.hidden&&!win.inert&&!w.minimized&&!w.rolled&&
       this.current===w.workspace&&this.windows.includes(w)&&accountWindow(w)&&
       !document.hidden&&!document.querySelector('dialog[open]');
-    if(w.app==='qcodex'){
+    if(terminal){
+      // The terminal can mount after a different window has taken focus.
+      // Watch only until its input arrives, never the output stream.
+      const mounted=new MutationObserver(()=>{
+        const input=win.querySelector('textarea.terminal-input');
+        if(!input)return;
+        mounted.disconnect();
+        const owner=w.ownerSub,view=win.appView;
+        win.shellInput=input;
+        win.ownsShell=()=>this.active===w.id&&owner===w.ownerSub&&view===win.appView&&visible();
+        input.inert=this.active!==w.id;
+      });
+      mounted.observe(win,{childList:true,subtree:true});
+      const typing=event=>{
+        if(!event.isTrusted||event.target!==win.shellInput||win.typedShell===event.target||!win.ownsShell())return;
+        win.typedShell=event.target;
+      };
+      win.addEventListener('input',typing,true);
+      win.addEventListener('keydown',event=>{
+        // Keyboard traversal through the window controls activates the
+        // window before the browser chooses the next tabbable element.
+        if(event.isTrusted&&event.key==='Tab'&&!event.defaultPrevented&&
+           !event.ctrlKey&&!event.altKey&&!event.metaKey&&visible())this.focusWindowInPlace(w,win);
+        typing(event);
+      },true);
       win.addEventListener('focusin',event=>{
-        if(event.isTrusted&&visible())win.workspaceInput=event.target;
+        // Minimize and other caption buttons must not replace the last
+        // input. Keep qcodex's Apps search and other in-app controls distinct.
+        if(!event.isTrusted||!visible()||event.target.closest('.window-caption'))return;
+        win.workspaceInput=(w.app==='qcodex'||event.target===win.shellInput)?event.target:null;
       });
       return;
     }
@@ -986,13 +1025,18 @@ class Desktop {
       if(!current()||view.focus()===false)cancel();
     }));
   }
-  restoreWorkspaceInput(){
+  restoreWorkspaceInput(shellWindow=null,control=document.body){
     if(this.active==null||document.hidden||document.querySelector('dialog[open]')||
-       matchMedia('(pointer: coarse)').matches||document.activeElement!==document.body)return;
+       (document.activeElement!==document.body&&document.activeElement!==control))return;
     const win=this.root.querySelector('.window.focused[data-window="'+this.active+'"]');
     const node=win?.workspaceInput;
     if(!node||!win.contains(node)||win.hidden||win.inert||win.classList.contains('rolled')||
        !node.getClientRects().length||node.closest('[hidden],[inert]'))return;
+    // Window controls hand back only the same live shell, never an editor.
+    if(shellWindow&&(this.active!==shellWindow.id||node!==win.shellInput))return;
+    if(node===win.shellInput&&!win.ownsShell())return;
+    // On touch devices leave an untouched shell and other apps alone.
+    if(matchMedia('(pointer: coarse)').matches&&node!==win.typedShell)return;
     if(node instanceof HTMLIFrameElement){
       const field=win.workspaceField;
       if(!node.contentDocument||node.contentDocument.querySelector('dialog[open]'))return;
@@ -1007,7 +1051,10 @@ class Desktop {
           field.matches('canvas,input[type=text],textarea,[contenteditable=true]')&&!field.disabled){
         field.focus({preventScroll:true});
       }else node.focus({preventScroll:true});
-    }else if(!node.disabled)node.focus({preventScroll:true});
+    }else if(!node.disabled&&!node.readOnly){
+      node.focus({preventScroll:true});
+      return document.activeElement===node;
+    }
   }
   switchWorkspace(index){
     this.root.querySelector('.window.focused')?.cancelCaretReturn?.();
@@ -1523,7 +1570,7 @@ class Desktop {
       const label=displayedWindowTitle(w)+' · '+(index+1)+' · Workspace '+(w.workspace+1)+(w.minimized?' · minimized':w.id===this.active?' · active':'');
       const b=button('Switch to '+label,event=>{
         this.activateWindow(w);
-        if(event.detail===0){
+        if(!this.restoreWorkspaceInput(w)&&event.detail===0){
           const win=$('[data-window="'+w.id+'"]',this.root);
           if(win)$('.window-controls [aria-label="Minimize"]',win)?.focus({preventScroll:true});
         }
@@ -1761,7 +1808,7 @@ class Desktop {
       w.tileSide=side;
       w.rolled=false;
       this.activateWindow(w);
-      anchor.focus({preventScroll:true});
+      if(!this.restoreWorkspaceInput(w))anchor.focus({preventScroll:true});
     };
     const options=this.workWidth()>=600?[['Left half','left'],['Right half','right']]:[];
     options.push(['Top half','top'],['Bottom half','bottom']);
@@ -1782,8 +1829,8 @@ class Desktop {
       for(const target of this.windows)
         if(target.app==='qcodex'&&(target.id===prior||target===w))recordReviewVisibility(this,target);
     }
-    this.root.querySelectorAll('.window.focused').forEach(n=>n.classList.remove('focused'));
-    win.classList.add('focused');
+    this.root.querySelectorAll('.window.focused').forEach(n=>this.setWindowFocus(n,false));
+    this.setWindowFocus(win,true);
     this.root.querySelectorAll('.task').forEach(n=>{
       const active=n.dataset.app===w.app;
       n.classList.toggle('active',active);
@@ -1850,13 +1897,13 @@ class Desktop {
       ['Close','M5 5 L19 19 M19 5 L5 19',()=>{this.requestWindowClose(w);return false;}]
     ];
     actions.forEach(([name,path,action,controlClass])=>{
-      const b=button(name,()=>{
+      const b=button(name,event=>{
         if(action()===false)return;
         this.closePopups();this.render();
         if(w.minimized){
           const target=this.singleApp?'.app-menu-button':'.tasks button[data-app="'+CSS.escape(w.app)+'"]';
           $(target,this.root)?.focus();
-        }
+        }else if(event.detail)this.restoreWorkspaceInput(w,b);
       },controlClass);b.title=name;
       if(controlClass==='window-layout')b.setAttribute('aria-expanded','false');
       const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 24 24');
