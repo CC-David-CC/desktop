@@ -57,6 +57,9 @@ function publicAppHost(desktop,w,id){return {version:2,desktop,w,...(id==='gpu-t
       pickFolder: ({signal} = {}) => pickRefreshedWorkspaceFile({signal, foldersOnly:true}),
     } : {})
   },tools:{loadNarrator:async()=>{const loader=await (publicAppLoader??=import('./assets/desktop/apps.mjs'));const {narrate,renderAudio,voices,sampleRate}=await loader.loadApp('narrator');return {narrate,renderAudio,voices,sampleRate};},loadGLTFTransform:async()=>{const l=await (publicAppLoader??=import('./assets/desktop/apps.mjs'));return l.loadApp('gltf-transform');},loadOpenCascade:async()=>{const l=await (publicAppLoader??=import('./assets/desktop/apps.mjs'));return l.loadApp('opencascade');},loadYjs:async()=>{const l=await (publicAppLoader??=import('./assets/desktop/apps.mjs'));return (await l.loadApp('yjs')).library;},loadWebTorrent:async()=>{const l=await (publicAppLoader??=import('./assets/desktop/apps.mjs'));return (await l.loadApp('webtorrent')).library;},loadOnnxRuntime:async()=>{const l=await (publicAppLoader??=import('./assets/desktop/apps.mjs'));return (await l.loadApp('onnx-runtime')).library;},loadTanStackVirtual:async()=>{const l=await (publicAppLoader??=import('./assets/desktop/apps.mjs'));return (await l.loadApp('tanstack-virtual')).library;},loadTrystero:async()=>{const l=await (publicAppLoader??=import('./assets/desktop/apps.mjs'));return (await l.loadApp('trystero')).library;},loadCodeMirror:async()=>{const l=await (publicAppLoader??=import('./assets/desktop/apps.mjs'));return l.loadApp('codemirror');},loadMermaid:async()=>{const l=await (publicAppLoader??=import('./assets/desktop/apps.mjs'));return (await l.loadApp('mermaid')).library;},loadECharts:async()=>{const l=await (publicAppLoader??=import('./assets/desktop/apps.mjs'));return (await l.loadApp('echarts')).library;},loadPlotly:async()=>{const l=await (publicAppLoader??=import('./assets/desktop/apps.mjs'));return (await l.loadApp('plotly')).library;},loadPdfme:async()=>{const l=await (publicAppLoader??=import('./assets/desktop/apps.mjs'));return (await l.loadApp('pdfme')).library;},loadTransformers:async()=>{const l=await (publicAppLoader??=import('./assets/desktop/apps.mjs'));return (await l.loadApp('transformers')).library;},loadMapLibre:async()=>{const l=await (publicAppLoader??=import('./assets/desktop/apps.mjs'));return (await l.loadApp('maplibre')).library;},loadZip:async()=>{const loader=await (publicAppLoader??=import('./assets/desktop/apps.mjs'));return loader.loadApp('zip');},createFFmpeg:async()=>{const loader=await (publicAppLoader??=import('./assets/desktop/apps.mjs'));return (await loader.loadApp('ffmpeg')).createFFmpeg();},createWaveSurfer:async options=>{const loader=await (publicAppLoader??=import('./assets/desktop/apps.mjs'));return (await loader.loadApp('wavesurfer')).createWaveSurfer(options);},loadTone:async()=>{const loader=await (publicAppLoader??=import('./assets/desktop/apps.mjs'));return (await loader.loadApp('tone')).Tone;}},terminal:{accountHome:useAccountGuestHome,terminalSession,sendTerminalBytes,sendTerminal:(...args)=>sendTerminal(...args),attachTerminalRenderer,resizeTerminal,enableKeyboard:()=>setScreenKeyboardEnabled(true)}};}
+// Import bytes stay local to a single new window. Reload and layout restore
+// never inherit a pending command or an account source path.
+const photoCopies=new WeakMap();
 function publicAppContent(id,desktop,w){
   const placeholder=make('div','window-content app-loading','Loading '+w.title+'…');placeholder.dataset.appLoading=id;
   const load=async()=>{
@@ -72,6 +75,10 @@ function publicAppContent(id,desktop,w){
       }
       if(!placeholder.isConnected||desktop&&!desktop.windows.includes(w))return;
       const host=publicAppHost(desktop,w,id);
+      if(id==='photocraft'&&photoCopies.has(w)){
+        host.photoCopy=photoCopies.get(w);
+        photoCopies.delete(w);
+      }
       if(isCraftApp(id)&&session?.public?.kind==='registered'&&session===currentSession)
         attachCraftHost(host,session);
       if(['image-editor','replicad'].includes(id)&&session?.public?.kind==='registered')
@@ -1091,7 +1098,7 @@ const craftNames={wordcraft:'WordCraft',gridcraft:'GridCraft',deckcraft:'DeckCra
 const editorReturns=new WeakMap();
 function editorReturn(host,w,signal){
   const {desktop}=host;
-  if(!desktop.singleApp||!desktop.windows?.includes(w)||!isCraftApp(w.app))return;
+  if(!desktop.singleApp||!desktop.windows?.includes(w)||(!isCraftApp(w.app)&&w.app!=='photocraft'))return;
   const node=desktop.root.querySelector('[data-window="'+w.id+'"]');
   if(!node)return;
   // Only the most recent foreground chat may offer a return shortcut.
@@ -2179,10 +2186,11 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     if(id!==thread){dismissPlaces();dismissDocuments();}
     if(turn!==nextTurn||id!==thread){
       documentEpoch++;
-      recording=undefined;
+      recording=photo=undefined;
     }
     // Follow-up requests in one turn cannot override its named recording.
     if(pick?.recording&&!recording)recording=pick.recording;
+    if(pick?.photo&&!photo)photo=pick.photo;
     // A literal reply narrows automatic opens. A retry or a new goal
     // turn is not a fresh human request for a different document.
     if(pick&&Object.hasOwn(pick,'limit'))limit=pick.limit;
@@ -2316,7 +2324,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   // A name search and its selection belong to this signed terminal only.
   // An agent's exact command line is not evidence of a human's folder choice.
   let locations,locationTimer,turn,usingModel=false,documentEpoch=0;
-  let selectionOnly=false,limit,recording;
+  let selectionOnly=false,limit,recording,photo;
   // A one-use veto only. The model still has to make the request and
   // pass the usual permission, workspace, inventory and editor checks.
   function requestedTarget(cancel){
@@ -2343,7 +2351,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   function leaveModel(){
     targets.clear();
     usingModel=false;
-    recording=undefined;
+    recording=photo=undefined;
     selectionOnly=false;
     limit=undefined;
     documentEpoch++;
@@ -2787,6 +2795,23 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   const supportsAudio=typeof documents?.convertRecording==='function'&&
     typeof host.tools?.createFFmpeg==='function'&&typeof host.storage.mirrorFileContext==='function'&&
     typeof host.storage.accountFileContext==='function';
+  const supportsPhoto=typeof documents?.flipPhotoCopy==='function'&&
+    typeof host.storage.mirrorFileContext==='function'&&typeof host.storage.accountFileContext==='function';
+  async function flipPhoto(file,output,cancel,request){
+    takeWriterRequest(request,'photocraft','flip_copy',cancel);
+    const expected=photo;
+    photo={};
+    function match(pair){
+      if(!pair||pair.file!==file||pair.output!==output)
+        throw Object.assign(Error('Name the photo and copy.'),{code:'invalid_input'});
+    }
+    match(expected);
+    if(!limit)documentError();
+    const target=requestedTarget(cancel);
+    if(!target.ordinary){match(target.photo);selectionOnly=false;}
+    if(selectionOnly||locations||placeChoices)documentError();
+    return saveBrowserCopy(file,output,cancel,true);
+  }
   async function convertAudio(file,output,cancel,request){
     takeWriterRequest(request,'files','convert_audio',cancel);
     const match=expected=>{
@@ -2803,28 +2828,87 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       if(!target.ordinary){match(target.audio);selectionOnly=false;}
     }
     if(selectionOnly||locations||placeChoices)documentError();
+    return saveBrowserCopy(file,output,cancel,false);
+  }
+  function saveBrowserCopy(file,output,cancel,image){
     const workspace=source.workspace,epoch=documentEpoch;
-    const active=()=>usingModel&&home(workspace)&&epoch===documentEpoch&&apps().has('files');
+    let copyWindow,verifyExport;
+    const active=()=>usingModel&&home(workspace)&&epoch===documentEpoch&&apps().has('files')&&
+      (!image||apps().has('photocraft')&&(!copyWindow||here(copyWindow,workspace)&&copyWindow.app==='photocraft'));
     return exclusive(cancel,async(signal,guard)=>{
       const account=await host.storage.accountFileContext();
       let mirror;
       const check=()=>{
         guard();
         if(account.owner!==owner||!account.valid()||
-           mirror&&(mirror.owner!==owner||!mirror.valid()))stale();
+           mirror&&(mirror.owner!==owner||!mirror.valid())||verifyExport&&!verifyExport())stale();
       };
       check();
-      const saved=await documents.convertRecording({
+      const options={
         file,output,files:account.files,signal,check,
-        createFFmpeg:()=>{check();return host.tools.createFFmpeg();},
         openConflictMirror:async()=>{
           check();
           if(!mirror)mirror=await host.storage.mirrorFileContext();
           check();
           return mirror.files;
         }
-      });
-      check();
+      };
+      function editPhoto(name,bytes){
+        check();
+        if(copyWindow)stale();
+        const prior=new Set(desktop.windows),ticket=Object.freeze({});
+        editorCompanions.set(ticket,{app:'photocraft',desktop,source,valid:()=>!signal.aborted&&active()});
+        try{
+          copyWindow=desktop.launch('photocraft',name+' — PhotoCraft (copy)',undefined,source,ticket);
+        }finally{editorCompanions.delete(ticket);}
+        if(!copyWindow||prior.has(copyWindow)||copyWindow.app!=='photocraft'||copyWindow.launchContext||
+           copyWindow.ownerSub&&copyWindow.ownerSub!==owner)stale();
+        copyWindow.ownerSub=owner;
+        check();
+        const w=copyWindow;
+        editorReturn(host,w,lifetime);
+        notice='Flipping a copy in PhotoCraft…';
+        notify();
+        return new Promise((resolve,reject)=>{
+          let done=false,claimed=false;
+          function fail(){
+            if(done)return;
+            done=true;
+            photoCopies.delete(w);
+            clearInterval(watch);
+            reject(Error('PhotoCraft could not confirm the copy.'));
+          }
+          const watch=setInterval(()=>{if(!active())fail();},250);
+          signal.addEventListener('abort',fail,{once:true});
+          photoCopies.set(w,Object.freeze({
+            owner,signal,fail,
+            // Keep this guard independent of verifyExport to avoid recursion.
+            check:()=>{guard();if(!account.valid()||account.owner!==owner)stale();},
+            read(){
+              check();
+              if(done||claimed)stale();
+              claimed=true;
+              return {name,bytes};
+            },
+            complete({bytes,width,height,valid}){
+              if(done||!claimed||typeof valid!=='function'||!valid())return fail();
+              check();
+              done=true;
+              clearInterval(watch);
+              verifyExport=valid;
+              resolve({bytes,width,height});
+            }
+          }));
+        });
+      }
+      let saved;
+      try{
+        saved=image ? await documents.flipPhotoCopy({...options,editPhoto}) :
+          await documents.convertRecording({...options,createFFmpeg:()=>{check();return host.tools.createFFmpeg();}});
+        check();
+      }finally{
+        if(image&&epoch===documentEpoch)notice=saved?'PNG copy saved in Files.':'Check PhotoCraft and Files before retrying.';
+      }
       // A detached or busy Files window cannot change a verified save.
       const directory=saved.path.slice('/workspace/'.length).split('/').slice(0,-1).join('/');
       for(const w of desktop.windows){
@@ -3238,6 +3322,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   return Object.freeze({windowCommands,manageWindow,catalog,choices,directory,state,open,share,release,run,tools,history,model,stop,view,
     newWordcraft,wordcraft,newGridcraft,gridcraft,newDeckcraft,deckcraft,pdfcraft,newSolidcraft,solidcraft,
     ...(supportsAudio?{convertAudio}:{}),
+    ...(supportsPhoto?{flipPhoto}:{}),
     weather,cancelForecast,dismissPlaces,...(documents?{openDocument,beginFileInput,dismissDocuments,leaveModel}:{})});
 }
 

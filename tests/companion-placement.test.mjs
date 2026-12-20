@@ -8,6 +8,7 @@ const start=source.indexOf('class Desktop {');
 const end=source.indexOf('\n}\n',start)+2;
 const Desktop=vm.runInNewContext('('+source.slice(start,end)+')',{
   learningGames:{},drakonApps:{},integratedEditorNames:{},enabledApp:()=>true,
+  claimEditorCompanion:(ticket,desk,source,app)=>ticket?.app===app&&ticket.source===source&&ticket.desk===desk,
   accountApp:()=>null,isAccountApp:()=>false,applicationName:id=>id,signedInSubject:()=>'member',
   matchMedia:()=>({matches:false}),accountWindow:()=>true,windowHasChanges:()=>false,
   windowRect:({x,y,w,h})=>({x,y,w,h})
@@ -80,4 +81,21 @@ test('delayed requests never displace a new foreground app',()=>{
   assert.equal(desk.active,other.id);
   assert.equal(desk.windows.length,2);
   assert.equal(chat.w,1295);
+});
+
+test('only an authorized PhotoCraft copy can launch in the original workspace without taking focus',()=>{
+  const desk=setup();
+  const source=desk.launch('qcodex');
+  const workspace=source.workspace;
+  desk.current=2;
+  const other=desk.launch('files');
+  const before={...other};
+  const ticket={app:'photocraft',source,desk};
+  assert.equal(desk.launch('photocraft','Draft',undefined,source),null);
+  const copy=desk.launch('photocraft','Draft',undefined,source,ticket);
+  assert.equal(copy.workspace,workspace);
+  assert.equal(copy.ownerSub,source.ownerSub);
+  assert.equal(desk.current,2);
+  assert.equal(desk.active,other.id);
+  assert.deepEqual({...other},before);
 });

@@ -132,3 +132,15 @@ The WebOS preview on December 15, 2026 verified that switching examples,
 saving firmware and reopening the file updated the visible title and
 accessible window name. The guest workflow passed in Chromium with NVIDIA
 graphics and with explicitly enabled SwiftShader software rendering.
+
+### PhotoCraft copy windows
+
+The signed qcodex command `mcp__photocraft__flip_copy` opens its own
+editor beside the initiating terminal. If the user has already switched
+workspaces it opens in the original workspace and leaves focus alone.
+The import is for one window and one turn. Closing it, ending the session
+or losing access prevents further actions. The new PNG is independent of
+the editable project. Undo in the editor changes that draft only.
+
+The Chromium fixture exercised the real Desktop launch method, native
+editor and Files controller with synthetic storage and model events.
