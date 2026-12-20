@@ -31,7 +31,7 @@ let sha='a'.repeat(64),calls=0,dialogs=0,versions=0;
 const host={w:terminal,signal,desktop,session:()=>currentSession,ui:{confirm(){dialogs++;throw Error('unexpected dialog')}},
   storage:{signedInSubject,accountFileContext:async()=>({owner,valid:()=>true,
     files:{version:async()=>({sha256:versions++?sha:'b'.repeat(64)})}})}};
-const accountRevision=()=>({});
+const accountRevision=value=>value.acceptedRevision?{acceptedRevision:value.acceptedRevision}:{};
 let registry,api,red,blue,task,gate;
 const arm=()=>{let release;const promise=new Promise(r=>{release=r});return {release,promise}};
 const run=fn=>{task=fn().then(value=>({value}),e=>({error:e.message}))};
@@ -476,6 +476,69 @@ with sync_playwright() as pw:
           api.model('first');
         }""",case)
     print('PASS isolated WordCraft cursor, workspace switches during and between writes, fresh read, revocation and ABA')
+    # This copy of the adapter gets a controlled Files inventory. Both locations
+    # have the same content hash and separate account revision identities.
+    js("""async()=>{
+      const north=editor(61,'A/Same.docx','wordcraft',owner,true);
+      const south=editor(62,'B/Same.docx','wordcraft',owner,true);
+      const targets=[north,south];
+      const rows=targets.map(({file},i)=>({path:file.path,sha256:'a'.repeat(64),acceptedRevision:'019c6010-0000-0000-0000-000000000000.'+(i+1)}));
+      for(const [i,target] of targets.entries()){
+        target.w.launchContext={...rows[i],owner,storage:'account'};
+        target.text='Human draft '+i;
+      }
+      const originalLocation=desktop.accountFileLocation;
+      const versions=new Map(rows.map(r=>[r.path,r]));
+      const files={async version(path){return versions.get(path);}};
+      const isolated={...host,storage:{...host.storage,accountFileContext:async()=>({owner,valid:()=>true,files})}};
+      desktop.accountFileLocation=file=>{
+        const item=targets.find(t=>t.file.path===file.path);
+        return item?{w:item.w,desktop}:null;
+      };
+      const documents={
+        documentQuery:file=>({name:'Same.docx',app:'wordcraft',path:file.startsWith('/workspace/')?file.slice(11):null}),
+        async findDocuments(files,query,guard){
+          guard();
+          return {rows:rows.map(r=>({...r})),verify:async check=>check()};
+        }
+      };
+      const local=qcodexDesktop(isolated,currentSession,{signal,documents,notify(){}});
+      local.model('first','1');
+      const request=()=>local.openDocument('Same.docx',signal);
+      const answer=await local.open('/workspace/A/Same.docx',signal);
+      check(answer.choices.length===2&&!local.state().linked&&!JSON.stringify(answer).includes('acceptedRevision'));
+      local.directory();
+      const conflict=await local.share('61',signal);
+      check(!local.state().linked&&!conflict.choices&&!JSON.stringify(conflict).includes('Same.docx'));
+      const reply=()=>({offer:local.state().documents,index:1});
+      local.model('first','2',reply());
+      south.version++;
+      await rejected(request);
+      check(!local.state().linked);
+      await request();
+      local.model('first','3',reply());
+      const result=await request();
+      check(result.window==='62'&&result.linked&&local.state().linked.path==='B/Same.docx');
+      check(north.text==='Human draft 0'&&south.text==='Human draft 1');
+      await rejected(()=>local.open('/workspace/A/Same.docx',signal));
+      check(local.state().linked.window==='62');
+      local.stop();
+      local.leaveModel();
+      const version=files.version;
+      for(const status of [404,429,500,undefined]){
+        files.version=async()=>{throw Object.assign(Error('private path or backend detail'),{status});};
+        const hint=await local.open('/workspace/A/Absent.docx',signal).catch(e=>e.message);
+        check(hint===(status===404?'File not found. Check the path or search in Files.':
+          'Could not check the saved file. Try again later or check Files.'));
+        check(!local.state().linked&&!local.state().busy);
+      }
+      files.version=version;
+      const manual=await local.open('/workspace/A/Same.docx',signal);
+      check(manual.window==='61'&&!local.state().linked);
+      local.stop();
+      desktop.accountFileLocation=originalLocation;
+    }""")
+    print('PASS duplicate exact command and numeric editor need a choice, stale draft refused, exact human selection, 404 versus temporary errors and corrected manual path')
     for case in ('stop','input','replace','message','cancel','focus','session'):
         share()
         js("gate=arm();window.client=new AbortController();run(()=>action(link(),client.signal))")

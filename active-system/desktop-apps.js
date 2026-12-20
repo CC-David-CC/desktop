@@ -1983,7 +1983,7 @@ function terminalForecast(result){
 
 // Signed-in qcodex can launch apps and link one editor automatically. The
 // guest gets window numbers and a short-lived link, never native offers.
-function qcodexDesktop(host,session,{signal,notify}){
+function qcodexDesktop(host,session,{signal,notify,documents}){
   const {w:source,desktop}=host,owner=source.ownerSub;
   const lifetime=AbortSignal.any([host.signal,signal]);
   const connected=()=>!lifetime.aborted&&source.app==='qcodex'&&owner&&source.ownerSub===owner&&
@@ -2111,11 +2111,12 @@ function qcodexDesktop(host,session,{signal,notify}){
   }
   function state(){
     const g=grant?.valid()?grant:null;
-    return {paused:false,notice,busy:!!operation,forecast:!!operation?.forecast,choices:placeChoices,linked:g?{app:g.w.app,window:String(g.w.id),
+    return {paused:false,notice,busy:!!operation,forecast:!!operation?.forecast,choices:placeChoices,documents:locations?.display,linked:g?{app:g.w.app,window:String(g.w.id),
       name:craftNames[g.w.app],path:g.file.path||'Untitled',link:g.link,...(g.writer?{separateCursor:true}:{})}:null};
   }
   function end(message){
     dismissPlaces();
+    dismissDocuments();
     const g=grant;
     highlight(null);
     forget();
@@ -2131,6 +2132,7 @@ function qcodexDesktop(host,session,{signal,notify}){
     notify();
   }
   function check(){
+    if(locations&&!home(locations.workspace))dismissDocuments();
     if(grant&&!grant.valid())end('The linked document or window changed.');
     else if(operation&&!operation.inScope())operation.abort();
     else notify();
@@ -2156,8 +2158,16 @@ function qcodexDesktop(host,session,{signal,notify}){
   function stop(){
     end('Editor disconnected. Bash and Files are still connected.');
   }
-  function model(id){
-    if(id!==thread)dismissPlaces();
+  function model(id,nextTurn,pick){
+    if(id!==thread){dismissPlaces();dismissDocuments();}
+    if(turn!==nextTurn||id!==thread)documentEpoch++;
+    if(locations&&turn!==nextTurn){
+      if(id&&nextTurn&&locations.turn&&pick?.offer===locations.display&&locations.thread===id&&locations.turn!==nextTurn)
+        locations.selected=pick.index;
+      else dismissDocuments();
+    }
+    usingModel=true;
+    turn=nextTurn;
     // A new or resumed CLI conversation cannot inherit a live editor.
     if(thread!==undefined&&id!==thread){
       forget();
@@ -2273,11 +2283,127 @@ function qcodexDesktop(host,session,{signal,notify}){
     },current,true);
   }
 
+  // A name search and its selection belong to this signed terminal only.
+  // An agent's exact command line is not evidence of a human's folder choice.
+  let locations,locationTimer,turn,usingModel=false,documentEpoch=0;
+  function dismissDocuments(){
+    if(!locations)return;
+    clearTimeout(locationTimer);
+    locations=undefined;
+    notify();
+  }
+  function leaveModel(){
+    usingModel=false;
+    documentEpoch++;
+    turn=undefined;
+    dismissDocuments();
+  }
+  function documentWindow(file,app){
+    const found=desktop.accountFileLocation(file,app);
+    if(!found)return null;
+    const {w}=found;
+    if(found.desktop!==desktop||!here(w,source.workspace))return {w};
+    const target=candidate(w);
+    return {w,binding:w.launchContext,editor:target?.editor,file:target?.file,stamp:target?.editor.stamp()};
+  }
+  function unchangedWindow(current,previous){
+    return !current&&!previous||current&&previous&&current.w===previous.w&&current.binding===previous.binding&&
+      current.editor===previous.editor&&current.file===previous.file&&current.stamp===previous.stamp;
+  }
+  function documentError(){
+    throw Error('The document or folder changed. Check the file in Files before continuing.');
+  }
+  function locationOptions(rows){
+    const folders=rows.map(file=>file.path.split('/').slice(0,-1));
+    return rows.map((file,i)=>{
+      const short=folders[i].at(-1);
+      const unique=short&&folders.filter(parts=>parts.at(-1)===short).length===1;
+      return {path:'/workspace/'+file.path,folder:unique?short:'/workspace'+(short?'/'+folders[i].join('/'):'')};
+    });
+  }
+  function offerDocuments(rows,name,views,workspace){
+    dismissDocuments();
+    const options=locationOptions(rows);
+    const offer=locations={workspace,thread,turn,rows,name,views,display:{options}};
+    offer.display.choose=async(index,event)=>{
+      if(offer!==locations||!event?.isTrusted||!foreground()||!options[index]||operation)return;
+      try{await openDocument(options[index].path,lifetime,{offer,index});}
+      catch{
+        if(!grant&&!locations&&connected()&&thread===offer.thread&&home(workspace)){
+          locations={workspace,display:{error:'The document could not be confirmed. Check Files and choose again.'}};
+          notify();
+        }
+      }
+    };
+    locationTimer=setTimeout(()=>{if(offer===locations)dismissDocuments();},120000);
+    return offer.display;
+  }
+  async function openDocument(raw,cancel,pick,listedWindow){
+    const workspace=source.workspace,conversation=thread,epoch=documentEpoch;
+    const active=()=>home(workspace)&&epoch===documentEpoch&&conversation===thread&&apps().has('files');
+    const query=documents.documentQuery(raw);
+    const existing=locations?.name===query.name?locations:null;
+    if(!pick&&existing?.selected!==undefined)pick={offer:existing,index:existing.selected};
+    const old=pick?.offer;
+    if(pick&&(!old||old!==existing||!old.rows[pick.index]||old.workspace!==workspace||
+       old.thread!==thread||query.path&&old.rows[pick.index].path!==query.path))documentError();
+    if(grant){
+      if(grant.valid()&&query.app===grant.w.app&&query.path===grant.file.path)return {app:grant.w.app,path:'/workspace/'+grant.file.path,
+        window:String(grant.w.id),status:'Already connected',linked:true};
+      throw Error('Another editor is linked. Keep that document connected.');
+    }
+    const proof=await exclusive(cancel,async(signal,guard)=>{
+      if(!apps().has(query.app))throw Error('The requested editor is unavailable.');
+      dismissDocuments();
+      const ctx=await host.storage.accountFileContext();
+      const current=()=>{guard();if(ctx.owner!==owner||!ctx.valid())stale();};
+      current();
+      const {rows,verify}=await documents.findDocuments(ctx.files,query,current);
+      current();
+      const views=rows.map(file=>documentWindow({...file,owner},query.app));
+      if(existing&&(existing.rows.length!==rows.length||rows.some((file,i)=>file.path!==existing.rows[i].path||
+          file.sha256!==existing.rows[i].sha256||file.acceptedRevision!==existing.rows[i].acceptedRevision)))documentError();
+      if(old&&!unchangedWindow(views[pick.index],old.views[pick.index]))documentError();
+      if(listedWindow){
+        const {w,entry}=listedWindow;
+        const view=views.find(v=>v?.w===w);
+        if(!entry||!view||entry.workspace!==workspace||!unchangedWindow(view,{w,...entry}))documentError();
+      }
+      if(!pick&&rows.length!==1){
+        const offer=offerDocuments(rows,query.name,views,workspace);
+        return {answer:{status:'Choose a document location',
+          ...(listedWindow?{}:{choices:offer.options.map(({path,folder})=>({path,folder}))}),
+          next:'Ask which location and stop. Select one above the terminal or reply with exactly one displayed location.'}};
+      }
+      const i=pick?.index??0,view=views[i];
+      if(listedWindow&&view?.w!==listedWindow.w)documentError();
+      if(view&&(!view.editor||!view.stamp||craftOwners.has(view.w)))documentError();
+      const check=guard=>{guard();if(!ctx.valid()||!active())stale();};
+      return {file:rows[i],view,active,verify:guard=>verify(()=>check(guard)),
+        async confirm(guard){
+          check(guard);
+          let latest;
+          try{latest=await ctx.files.version(rows[i].path);}catch{documentError();}
+          check(guard);
+          if(latest?.sha256!==rows[i].sha256||latest.acceptedRevision!==rows[i].acceptedRevision)documentError();
+          await verify(()=>check(guard));
+        }};
+    },active);
+    if(proof.answer)return proof.answer;
+    const result=await open('/workspace/'+proof.file.path,cancel,proof);
+    if(!proof.entry||!proof.active())documentError();
+    const linked=await share(result.window,cancel,true,proof.entry,proof.confirm);
+    if(listedWindow)return linked;
+    return {app:linked.app,window:linked.window,path:'/workspace/'+linked.path,status:result.status,linked:true,
+      next:'Use webos windows for the connected editor. Read the draft before editing.'};
+  }
+
   const extension={docx:'wordcraft',xlsx:'gridcraft',pdf:'pdfcraft',dxf:'cadcraft'};
-  function open(query,cancel){
+  function open(query,cancel,proof){
+    if(!proof&&usingModel&&documents&&query.startsWith('/workspace/'))return openDocument(query,cancel);
     const workspace=source.workspace;
     const word=query.trim().toLowerCase()==='wordcraft'||query.startsWith('/workspace/')&&/\.docx$/i.test(query);
-    const inPlace=()=>home(workspace);
+    const inPlace=()=>home(workspace)&&(!proof||proof.active());
     return exclusive(cancel,async(signal,guard)=>{
       if(grant)throw Error('Already linked to window '+grant.w.id+'. Check webos windows. Only the user can close that link with ×.');
       let app,path,file,existing;
@@ -2301,7 +2427,13 @@ function qcodexDesktop(host,session,{signal,notify}){
         guard();
         if(ctx.owner!==owner||!ctx.valid())stale();
         let v;
-        try{v=await ctx.files.version(path,{signal});}catch{throw Error('Check the saved file in Files.');}
+        try{v=await ctx.files.version(path,{signal});}
+        catch(error){
+          guard();
+          if(!ctx.valid())stale();
+          throw Error(error?.status===404?'File not found. Check the path or search in Files.':
+            'Could not check the saved file. Try again later or check Files.');
+        }
         guard();
         if(!ctx.valid()||!/^[a-f0-9]{64}$/.test(v?.sha256))stale();
         return {owner,path,sha256:v.sha256,...accountRevision(v)};
@@ -2315,11 +2447,18 @@ function qcodexDesktop(host,session,{signal,notify}){
           throw Error('This file already has a different or unavailable window. Check the editor first.');
         return w;
       }
-      if(path){file=await version();existing=alreadyOpen();}
+      if(path){
+        file=await version();existing=alreadyOpen();
+        if(proof&&(!proof.active()||file.path!==proof.file.path||file.sha256!==proof.file.sha256||
+          file.acceptedRevision!==proof.file.acceptedRevision||!unchangedWindow(documentWindow(file,app),proof.view)))documentError();
+      }
       // Recheck the exact saved revision before dispatch, even without a dialog.
       if(path&&(JSON.stringify(file)!==JSON.stringify(await version())||alreadyOpen()!==existing))stale();
       guard();
+      if(proof)await proof.verify(guard);
+      guard();
       if(apps().get(app)!==label)stale();
+      if(proof&&(!proof.active()||!unchangedWindow(documentWindow(file,app),proof.view)))documentError();
       highlight(null);
       const ticket=word&&app==='wordcraft'?Object.freeze({}):undefined;
       if(ticket)wordCompanions.set(ticket,{desktop,source,valid:()=>!signal.aborted&&inPlace()});
@@ -2347,6 +2486,10 @@ function qcodexDesktop(host,session,{signal,notify}){
           guard();
           if(path&&(ready.file.path!==path||alreadyOpen()!==w))stale();
           remember(ready,listed);
+          if(proof){
+            if(!proof.active()||proof.view&&!unchangedWindow(documentWindow(file,app),proof.view))documentError();
+            proof.entry=listed.get(w);
+          }
           notice=label+' is ready.';
           return {app,window:String(w.id),status:existing?'Already open. May include unsaved changes.':'Ready',
             next:'webos use '+w.id};
@@ -2360,10 +2503,19 @@ function qcodexDesktop(host,session,{signal,notify}){
   const policy=context=>context.permission===grant&&grant?.valid()?grant.policy:null;
   const dispatch=assistantCommands.call(host,policy);
   const link=w=>w.id+'-'+crypto.randomUUID().slice(0,8);
-  function share(number,cancel,human=false,entry){
+  function share(number,cancel,human=false,entry,confirm){
     const workspace=source.workspace;
     const chosen=desktop.windows.find(w=>String(w.id)===number);
     if(chosen&&weatherLocal(chosen)&&connected())throw Error('Weather uses no editor link. Use webos weather "CITY" --window '+number+'.');
+    if(!human&&documents&&usingModel&&!grant){
+      const target=candidate(chosen);
+      if(target?.file.path){
+        const entry=listed.get(chosen);
+        if(!entry||entry.file!==target.file||entry.editor!==target.editor||entry.binding!==chosen.launchContext||
+           entry.workspace!==workspace||entry.stamp!==target.editor.stamp())stale();
+        return openDocument('/workspace/'+target.file.path,cancel,null,{w:chosen,entry});
+      }
+    }
     const shared=together(chosen,workspace);
     return exclusive(cancel,async(signal,guard)=>{
       if(grant?.valid()&&String(grant.w.id)===number&&(!entry||entry.file===grant.file))return state().linked;
@@ -2384,9 +2536,15 @@ function qcodexDesktop(host,session,{signal,notify}){
       const offer=await editor.capture();
       guard();
       if(!same()||offer?.key!==stamp)stale();
+      if(confirm){
+        await confirm(guard);
+        guard();
+        if(!same())stale();
+      }
       const beside=!!active&&!!foreground()&&!!desktop.placeCompanion&&!desktop.singleApp&&!desktop.mobile&&desktop.workWidth()>=1100&&
         desktop.viewport.clientHeight>=480&&!(source.tileSide&&w.tileSide&&source.tileSide!==w.tileSide);
       forget();
+      dismissDocuments();
       const controller=new AbortController(),key=crypto.randomUUID();
       const g={w,editor,file,controller,signal:controller.signal,link:link(w),stamp,binding,
         policy:{applications:true,key,fileScopeKey:key},
@@ -2616,7 +2774,7 @@ function qcodexDesktop(host,session,{signal,notify}){
     return run(grant.link,id,{direction},lifetime);
   }
   return Object.freeze({catalog,choices,directory,state,open,share,release,run,tools,history,model,stop,view,
-    weather,cancelForecast,dismissPlaces});
+    weather,cancelForecast,dismissPlaces,...(documents?{openDocument,dismissDocuments,leaveModel}:{})});
 }
 
 // Called on the mounted chat host. The socket gets opaque list IDs, never document tokens.
