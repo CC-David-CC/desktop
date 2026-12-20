@@ -1108,6 +1108,7 @@ function craftActivity(id,args,done=false){
     case 'history':case 'word-history':case 'grid-history':case 'pdf-history':case 'cad-history':
       return args.direction==='undo'?(done?'Undid the last change':'Undoing the last change…'):
         (done?'Redid the change':'Redoing the change…');
+    case 'wordcraft-mcp':return done?'WordCraft finished':'WordCraft is working…';
     case 'read-document':return done?'Read the requested text':'Reading the requested text…';
     case 'insert-text':return done?(args.mode==='replace-selection'?'Replaced the selection':'Inserted text'):'Editing text…';
     case 'select-text':return done?'Selected the phrase':'Finding the phrase…';
@@ -2747,6 +2748,54 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   // authorization, file-version verification and result size limit. A chat
   // review, a different window or a command supplied by the guest cannot
   // acquire this writer by naming it in arguments.
+  // The terminal's MCP server gets the same one-use grant as the compatibility
+  // shortcuts. It can never ask for an arbitrary registered Desktop command.
+  const writerRequests=new WeakSet();
+  function takeWriterRequest(request,name,cancel){
+    // The authenticated call matcher consumes the operation ID. Keep the
+    // resulting host object local and spend it even when the editor refuses.
+    if(!usingModel||!thread||!turn||!connected()||cancel.aborted||
+       !request||!Object.isFrozen(request)||request.tool!=='mcp__wordcraft__'+name||
+       typeof request.operation!=='string'||!/^op_[a-f0-9]{32}$/.test(request.operation)||
+       writerRequests.has(request))stale();
+    writerRequests.add(request);
+  }
+  async function newWordcraft(cancel,request){
+    takeWriterRequest(request,'new_document',cancel);
+    if(operation||grant)stale();
+    // A typed location, a stale answer or an unverified cold resume cannot
+    // authorize a blank window in place of a pending file selection.
+    if(limit&&!requestedTarget(cancel).ordinary)documentError();
+    if(selectionOnly||locations||placeChoices)documentError();
+    const workspace=source.workspace, epoch=documentEpoch, prior=new Set(desktop.windows);
+    const result=await open('wordcraft',cancel);
+    const target=desktop.windows.find(w=>String(w.id)===result.window);
+    const entry=target&&listed.get(target);
+    const check=guard=>{
+      guard();
+      if(cancel.aborted||!usingModel||epoch!==documentEpoch||!home(workspace)||
+         result.status!=='Ready'||!target||prior.has(target)||!together(target,workspace)||
+         !entry||entry.file.path!=null||!entry.editor.mcp)stale();
+    };
+    check(()=>{});
+    const linked=await share(result.window,cancel,true,entry,check);
+    if(!linked?.separateCursor||linked.app!=='wordcraft'||linked.window!==result.window)stale();
+    return {app:'wordcraft',window:linked.window,linked:true,status:result.status};
+  }
+  function wordcraft(linkId,name,input,cancel,request){
+    takeWriterRequest(request,name,cancel);
+    const g=grant;
+    if(!g?.writer||!g.valid()||g.link!==linkId||g.w.app!=='wordcraft'||!g.editor.mcp||
+       typeof name!=='string'||!/^[a-zA-Z0-9_-]{1,64}$/.test(name)||
+       !input||typeof input!=='object'||Array.isArray(input))stale();
+    const args=structuredClone(input);
+    // Each hosted engine numbers its own documents. Only a desktop window
+    // number is meaningful outside that engine. The linked writer addresses
+    // the exact native document in its authenticated instruction.
+    if(Object.hasOwn(args,'doc')&&args.doc!==Number(g.w.id))stale();
+    delete args.doc;
+    return runWriter(g,linkId,'wordcraft-mcp',{name,arguments:args},cancel);
+  }
   function runWriter(g,linkId,id,args,cancel){
     return exclusive(cancel,async(signal,guard)=>{
       const registry=window.codiDesktopCommands,windowId=String(g.w.id);
@@ -2756,27 +2805,38 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       };
       async function invoke(command,params){
         current();
+        const mcp=command==='wordcraft-mcp';
         const descriptor=()=>registry.list().find(c=>c.windowId===windowId&&c.appId==='wordcraft'&&
           c.id===command&&reviewCraft(c));
-        const token=descriptor()?.documentToken;
-        if(!token||!craftTools.wordcraft.includes(command))stale();
+        const token=mcp?g.editor.resource():descriptor()?.documentToken;
+        if(!token||!(mcp?g.editor.mcp:craftTools.wordcraft.includes(command)))stale();
         const request=AbortSignal.any([signal,g.signal,AbortSignal.timeout(30000)]);
         const check=()=>{
           current();
-          if(request.aborted||descriptor()?.documentToken!==token)stale();
+          if(request.aborted||(mcp?g.editor.resource():descriptor()?.documentToken)!==token)stale();
         };
-        let completed=false;
-        const craft={writer:g,check,finish(){check();completed=true;}};
+        let completed=false,saved=false;
+        const craft={writer:g,check,finish(){check();completed=true;},
+          saved(){
+            if(!mcp||params.name!=='save_document'||completed)stale();
+            check();
+            completed=saved=true;
+          }};
         const encoded=JSON.stringify(params);
         check();
         approvedReviews.set(request,{w:g.w,command,args:encoded,craft});
         try{
-          const result=await registry.execute({command,args:JSON.parse(encoded),windowId,
-            expectedDocumentToken:token,signal:request});
-          check();
-          if(!completed||!result||result.error)stale();
+          const result=mcp ? await g.editor.mcp(JSON.parse(encoded),request) :
+            await registry.execute({command,args:JSON.parse(encoded),windowId,
+              expectedDocumentToken:token,signal:request});
+          if(!saved)check();
+          if(!completed||!result||result.error||mcp&&saved!==(result.status==='saved'))stale();
           const reply=JSON.stringify(result);
-          if(reply.length>65536)stale();
+          const picture=mcp&&['render_page','screenshot'].includes(params.name);
+          if(reply.length>(picture?4*1024*1024:65536)) {
+            if(mcp)return {isError:true,content:[{type:'text',text:'Result too large. Check the draft before continuing. Do not repeat an edit.'}]};
+            stale();
+          }
           return JSON.parse(reply);
         }finally{approvedReviews.delete(request);}
       }
@@ -2785,7 +2845,11 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       let result;
       try{
         result=await invoke(id,args);
-        if(result.status==='document-changed'){
+        if(id==='wordcraft-mcp'&&result.status==='saved'){
+          if(g.valid())g.done(id,args);
+          return result;
+        }
+        if(id!=='wordcraft-mcp'&&result.status==='document-changed'){
           // No edit was dispatched against this revision. Request the current
           // draft through a distinct, authorized read before returning control.
           const page=await invoke('read-document',{scope:'body'});
@@ -3020,6 +3084,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     return {window:String(w.id),app:w.app,...layoutState(w),focused:w.id===desktop.active&&w.workspace===desktop.current};
   }
   return Object.freeze({windowCommands,manageWindow,catalog,choices,directory,state,open,share,release,run,tools,history,model,stop,view,
+    newWordcraft,wordcraft,
     weather,cancelForecast,dismissPlaces,...(documents?{openDocument,beginFileInput,dismissDocuments,leaveModel}:{})});
 }
 

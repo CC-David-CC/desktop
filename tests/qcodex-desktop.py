@@ -65,6 +65,25 @@ function editor(id,path,app='wordcraft',account=owner,writer=false) {
       return {path:t.file.path,dirty:false,review:{details:'Insert one word',rows:[],mutation:true}};
     },onInput:(handler,signal)=>t.input.addEventListener('change',handler,{signal})};
   if(writer){
+    bridge.mcp=async(args,signal)=>{
+      const grant=control.claimCraftReview(signal,'wordcraft-mcp',args);
+      check(grant?.writer===t.writer);
+      check(!control.claimCraftReview(signal,'wordcraft-mcp',args));
+      check(!Object.hasOwn(args.arguments,'doc'));
+      if(t.waiting){t.waiting.entered=true;await t.waiting.promise}
+      grant.check();
+      if(t.changed){
+        t.changed=false;grant.finish();
+        return {status:'document-changed',applied:false};
+      }
+      if(args.name==='save_document'){
+        grant.saved();
+        return {status:'saved',savedPath:t.file.path,content:[],isError:false};
+      }
+      if(args.name==='type_text'){t.text+=args.arguments.text;t.version++;}
+      grant.finish();
+      return {content:[{type:'text',text:t.text}],isError:false};
+    };
     bridge.openWriter=async(offer,session,request)=>{
       check(!request.aborted&&session.valid()&&offer.key===bridge.stamp());
       t.writer=session;
@@ -616,6 +635,61 @@ with sync_playwright() as pw:
           api.model('first');
         }""",case)
     print('PASS isolated WordCraft cursor, workspace switches during and between writes, fresh read, revocation and ABA')
+    js("""async()=>{
+      const previous=desktop.launch;
+      const call=name=>Object.freeze({tool:'mcp__wordcraft__'+name,
+        operation:'op_'+crypto.randomUUID().replaceAll('-','')});
+      const scoped=qcodexDesktop(host,currentSession,{signal,notify(){}});
+      const fresh=()=>scoped.newWordcraft(signal,call('new_document'));
+      const text=(s,request=call('type_text'),doc=53)=>scoped.wordcraft(
+        scoped.state().linked.link,'type_text',{doc,text:s},signal,request);
+      let blank;
+      switchTo(0,1);
+      desktop.launch=()=>{throw Error('unexpected launch')};
+      await rejected(fresh);
+      scoped.model('thread','pending',{limit:{check:()=>({folder:'North'})}});
+      await rejected(fresh);
+      scoped.model('thread','clicked',{limit:{check:()=>({ordinary:true})}});
+      desktop.launch=()=>draft.w;
+      await rejected(fresh);
+      scoped.model('thread','new');
+      desktop.launch=()=>{
+        blank=editor(53,null,'wordcraft',owner,true);
+        return blank.w;
+      };
+      const launched=await fresh();
+      check(launched.linked&&launched.window==='53'&&scoped.state().linked.separateCursor);
+      desktop.launch=previous;
+      await rejected(fresh);
+      const saved=scoped.state().linked.link;
+      await rejected(()=>text('wrong id',call('type_text'),40));
+      await rejected(()=>text('wrong action',call('get_text')));
+      const request=call('type_text');
+      switchTo(1,41);
+      await text('Draft',request);
+      await rejected(()=>text('duplicate',request));
+      check(blank.text==='Draft'&&!other.text);
+      switchTo(0,53);
+      blank.changed=true;
+      blank.text+=' Human';
+      const conflict=await text('stale');
+      check(conflict.applied===false&&blank.text==='Draft Human');
+      check(scoped.state().linked.link!==saved);
+      await rejected(()=>scoped.wordcraft(saved,'get_text',{},signal,call('get_text')));
+      const read=await scoped.wordcraft(scoped.state().linked.link,'get_text',{},signal,call('get_text'));
+      check(read.content[0].text==='Draft Human');
+      blank.waiting=arm();
+      run(()=>text('too late'));
+      await new Promise(resolve=>setTimeout(resolve,0));
+      check(blank.waiting.entered);
+      scoped.stop();
+      blank.waiting.release();
+      check((await task).error&&!scoped.state().linked&&blank.text==='Draft Human');
+      blank.dispose();blank.node.remove();
+      desktop.windows.splice(desktop.windows.indexOf(blank.w),1);
+      switchTo(0,1);
+    }""")
+    print('PASS WordCraft MCP blank, exact target, human typing, other workspace, stale input, one-use and Stop')
     # This copy of the adapter gets a controlled Files inventory. Both locations
     # have the same content hash and separate account revision identities.
     js("""async()=>{
