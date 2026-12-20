@@ -1,5 +1,7 @@
 # Desktop / Workspace viewer source
 
+[Browser QCodex 0.179 on Desktop](docs/browser-qcodex-179.md) covers window controls, editor access and signed release checks.
+
 ## Getting a WebOS update
 
 Leave your desktop open as you work. When a different release is ready, an **Update** button appears in the side panel. Save your work and let running commands finish. Choose **Update**, then **Reload now**. Choose **Later** to keep working. WebOS never reloads an open desktop automatically for an update.
