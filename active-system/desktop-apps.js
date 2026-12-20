@@ -1923,12 +1923,27 @@ function claimWordCompanion(ticket,desktop,source){
 // A forecast can change the displayed city. Only a named place and the public
 // forecast fields cross the terminal boundary, never a window's prior place.
 function weatherName(name){
-  if(typeof name!=='string'||name.length>120||name.trim().length<2)return false;
-  // GeoNames can return a numeric region, e.g. "Rome, 07, IT". Admit
-  // only one bounded code between a named city and a country code.
-  const label=name.replace(/^([^,]+), *[A-Z0-9]{1,8}, *([A-Z]{2})(?= \([1-9]\d{0,2}\)$|$)/i,'$1, $2');
-  return /^\p{L}[\p{L}\p{M} .'’ʼ(),\-‐‑]*(?: \([1-9]\d{0,2}\))?$/u.test(label)&&
-    label.split(',').every(part=>/\p{L}/u.test(part));
+  if(typeof name!=='string'||name.length>120||name.trim().length<2||name!==name.trim())return false;
+  // Check the place separately from the app's duplicate suffix and bounded
+  // GeoNames region code. A city itself can contain more than one comma.
+  const parts=name.replace(/ \([1-9]\d{0,2}\)$/,'').split(',').map(p=>p.replace(/^ +| +$/g,''));
+  if(parts.length>=3&&/^[A-Z]{2}$/i.test(parts.at(-1))&&/^[A-Z0-9]{1,8}$/i.test(parts.at(-2)))parts.splice(-2,1);
+  const city=parts.join(',');
+  if(!/^[\p{L}\p{Mn}\p{Mc}\d .'’‘(),‐‑–/&\x60-]+$/u.test(city))return false;
+  // One short number can be part of a name like Sector 3 or 6th of October
+  // City. Reject coordinate pairs, including a cardinal mistaken for a code.
+  if((city.match(/\d+/g)||[]).length>1||/\d{3}|[.-]\d|\d\./.test(city)||
+      /(?:^|[ ,])(?:[NSEW] *\d+|\d+ *[NSEW])(?:,|$)/i.test(city)||
+      /\b(?:https?|www|ftp|duplicate of)\b|--|\/\//i.test(city))return false;
+  // Allow initials and common abbreviations, not hosts or control text.
+  const plain=city.replace(/\b(?:St\.|(?:[A-Z]\.){2,})(?=[A-Z][a-z]|[ ,]|$)/g,' ');
+  if(/\.(?![ ,)]|$)/.test(plain)||/[()]/.test(plain.replace(/ \([^\d() ,][^(),]*\)/g,''))||
+      city.replaceAll(' & ','').includes('&')||city.split('\x60').length>2||
+      /(?<![\w-])\x60|\x60(?!\w)/.test(city))return false;
+  return city.split(/[,/]/).every(field=>{
+    const part=field.trim();
+    return !/^[.‐‑–/&()-]|[‐‑–/&(-]$/.test(part)&&/\p{L}/u.test(part.replace(/[ʻʼ]/g,''));
+  });
 }
 function terminalForecast(result){
   const unavailable=()=>{throw Error('Weather unavailable. Check the city and Weather window.');};

@@ -352,9 +352,23 @@ with sync_playwright() as pw:
       const ask=(place='Portland, ME',window='120')=>api.weather(place,window,signal);
       await rejected(()=>api.weather('Portland',undefined,signal));
       for(const valid of ['Rome, 07, IT','Moscow, 48, RU','Tokyo, 40, JP','Paris, 11, FR',
-        'London, 08, CA (2)','Athens, ESYE31, GR','Auckland, E7, NZ'])check(weatherName(valid));
+        'London, 08, CA (2)','Athens, ESYE31, GR','Auckland, E7, NZ','‘Aiea HI','ʻAiea, HI, US',
+        'Hawai‘i Kai, HI, US','Hawai’i Kai, HI, US','Hawaiʻi Kai, HI, US','6th of October City, 08, EG',
+        'Sector 3, 10, RO','Seen (Kreis 3), ZH, CH','Zürich (Kreis 11) / Seebach, ZH, CH',
+        'Mianzhu, Deyang, Sichuan, 32, CN','Al ‘Aqīq, 02, SA (1)','Al ‘Aqīq, 02, SA (2)',
+        'Choi Wan Estate (I & II), KWT, HK','St. John’s, NL, CA','Biel/Bienne, BE, CH',
+        'North St.James Town, ON, CA','Al-\\x60Ula, 05, SA','Town, 12345678, IT']){
+        check(weatherName(valid),valid);
+        check(terminalForecast({...response,place:valid}).place===valid);
+        check(JSON.stringify(terminalForecast({choices:['Bad (1.23, 4.56)',valid,'example.invalid']}).choices)===
+          JSON.stringify([valid]));
+      }
       for(const invalid of ['Rome, 07','Rome, 41, 12','Rome, 41.3, IT','Rome, +17, IT','Rome, -17, IT',
-        'Rome, 123456789, IT','Rome, 1, 2, IT','41.9028, 12.4964, IT','34.70, -85.3','123','Rio\\nOslo','/workspace/Files','São,,US','x'.repeat(121)])
+        'Rome, 123456789, IT','Rome, 1, 2, IT','41.9028, 12.4964, IT','34.70, -85.3','123','Rio\\nOslo',
+        '41N,75W,US','Town, 52N, 4E, NL','N 41, W75, US','Town 45N 2E','/workspace/Files','São,,US',
+        'Town (1) (2)','Town (0)','Town (open','Town // code','Town \\x60echo\\x60','Town\\u202etext',
+        'https://example.org','www.example.invalid','example.invalid/x','Town (example.invalid)',
+        'Redford DUPLICATE OF https://example.org','x'.repeat(121)])
         await rejected(()=>ask(invalid));
       await rejected(()=>ask('Rome','40'));
       await rejected(()=>api.share('120',signal));
