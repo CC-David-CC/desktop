@@ -519,7 +519,9 @@ with sync_playwright() as pw:
       check(JSON.stringify(data.daily.map(d=>d.precipitationProbability))==='[0,70,null,100,null]');
       check(!/private|settings|lat|lon/.test(JSON.stringify(data)));
       check(calls.length===1&&link()===before&&!dialogs);
-      check((await ask('Portland')).choices.length===2);
+      const places=(await ask('Portland')).choices;
+      check(places.length===2);
+      check(Object.isFrozen(places)&&places===api.state().choices.labels);
       check(api.state().choices.labels.join('|')==='Portland, ME, US|Portland, OR, US');
       a.item.minimized=true;
       recordReviewVisibility(desktop,a.item);
@@ -699,6 +701,25 @@ with sync_playwright() as pw:
       check(north.text==='Human draft 0'&&south.text==='Human draft 1');
       local.stop();
       local.leaveModel();
+      // After a literal selection a missing sibling must not make the
+      // remaining path eligible for a second automatic or shell dispatch.
+      const removed=rows.pop();
+      local.model('resumed','guard',{selectionOnly:true});
+      await rejected(request);
+      local.model('resumed','guard');
+      await rejected(()=>local.open('/workspace/A/Same.docx',signal));
+      local.directory();
+      await rejected(()=>local.share('61',signal));
+      check(!local.state().linked&&north.text==='Human draft 0');
+      local.model('resumed','auto');
+      await rejected(request);
+      const deliberate=local.beginFileInput();
+      local.model('resumed','new');
+      check((await deliberate.search('Same.docx',signal,'resumed','new')).window==='61');
+      await rejected(()=>deliberate.search('Same.docx',signal,'resumed','new'));
+      local.stop();
+      local.leaveModel();
+      rows.push(removed);
       const freshChat=local.beginFileInput();
       local.model('resumed','10');
       check((await freshChat.open(exact,signal,'resumed','10')).window==='62');

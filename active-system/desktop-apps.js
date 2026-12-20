@@ -2163,6 +2163,9 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   function model(id,nextTurn,pick){
     if(id!==thread){dismissPlaces();dismissDocuments();}
     if(turn!==nextTurn||id!==thread)documentEpoch++;
+    // A literal reply narrows automatic opens. A retry or a new goal
+    // turn is not a fresh human request for a different document.
+    if(pick?.selectionOnly===true)selectionOnly=true;
     if(locations&&turn!==nextTurn&&(!id||!nextTurn||locations.thread!==id||pick?.waiting!==locations.display))
       dismissDocuments();
     usingModel=true;
@@ -2222,7 +2225,9 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       dismiss();
       await weather(labels[index],String(target.id),lifetime,true);
     };
-    placeChoices=Object.freeze({labels:Object.freeze([...labels]),choose,dismiss,receipt});
+    // terminalForecast made a fresh, filtered array. Its identity links a
+    // pending tool result to this exact visible set of buttons.
+    placeChoices=Object.freeze({labels:Object.freeze(labels),choose,dismiss,receipt});
     watchWeather(target,valid,dismiss,signal);
     view?.signal?.addEventListener('abort',dismiss,{once:true,signal});
   }
@@ -2285,6 +2290,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   // A name search and its selection belong to this signed terminal only.
   // An agent's exact command line is not evidence of a human's folder choice.
   let locations,locationTimer,turn,usingModel=false,documentEpoch=0;
+  let selectionOnly=false;
   function dismissDocuments(){
     if(!locations)return;
     clearTimeout(locationTimer);
@@ -2294,6 +2300,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   function leaveModel(){
     targets.clear();
     usingModel=false;
+    selectionOnly=false;
     documentEpoch++;
     turn=undefined;
     dismissDocuments();
@@ -2347,18 +2354,34 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     // from before leaveModel() still fail the epoch check below.
     const previous=turn,conversation=usingModel?thread:undefined,until=performance.now()+120000;
     let used=false;
-    return {offer:pending?.display,open(raw,cancel,id,nextTurn,index){
+    function consume(cancel,id,nextTurn){
       if(used)documentError();
       used=true;
       cancel.throwIfAborted();
       if(!home(workspace)||!usingModel||!id||id!==thread||!nextTurn||nextTurn!==turn||
          nextTurn===previous||conversation!=null&&conversation!==id||epoch+1!==documentEpoch||
          pending!==locations||operation||grant||performance.now()>=until)documentError();
-      if(pending){
-        if(!Number.isInteger(index)||!pending.rows[index])documentError();
+    }
+    // Restoring ordinary search requires its own verified user turn. It
+    // still uses the normal chooser and can never resolve a duplicate.
+    function search(raw,cancel,id,nextTurn){
+      consume(cancel,id,nextTurn);
+      selectionOnly=false;
+      return openDocument(raw,cancel);
+    }
+    return {offer:pending?.display,search:selectionOnly?search:undefined,open(raw,cancel,id,nextTurn,index){
+      consume(cancel,id,nextTurn);
+      if(pending&&Number.isInteger(index)){
+        if(!pending.rows[index])documentError();
         return openDocument(raw,cancel,{offer:pending,index});
       }
       if(index!==undefined||!raw.startsWith('/workspace/'))documentError();
+      if(pending){
+        // A new full path can replace a different search. A changed list
+        // for this same filename still requires a fresh choice.
+        if(documents.documentQuery(raw).name===pending.name)documentError();
+        dismissDocuments();
+      }
       return openDocument(raw,cancel,undefined,undefined,raw);
     }};
   }
@@ -2399,6 +2422,9 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
           ...(listedWindow?{}:{choices:offer.options.map(({path,folder})=>({path,folder}))}),
           next:'Ask which location and stop. Select one above the terminal or reply with exactly one displayed location.'}};
       }
+      // Keep the chooser available for a manual pick. A missing sibling,
+      // another tool call or a shell command cannot choose a different file.
+      if(selectionOnly&&!pick&&!explicitPath)documentError();
       const i=explicitPath?rows.findIndex(row=>row.path===query.path):pick?.index??0;
       if(!rows[i])documentError();
       const view=views[i];
