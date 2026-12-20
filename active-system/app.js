@@ -1546,6 +1546,8 @@ class Desktop {
     // Bind the signed-in companion while the editor loads. Its native adapter
     // still has to register this owner before the editor can be linked.
     if(companion)w.ownerSub=beside.ownerSub;
+    if(companion&&app==='photocraft'&&typeof source.photoSettings==='string')
+      w.photocraftNewSettings=source.photoSettings;
     if(companion&&app==='cadcraft'&&typeof source.metric==='boolean')
       w.cadcraftNewSettings=JSON.stringify({metric:source.metric});
     if(companion&&app==='opencadstudio'&&source.metric===true)
