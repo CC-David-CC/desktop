@@ -127,7 +127,7 @@ async function boot(){
 """
 
 with sync_playwright() as pw:
-    browser = pw.chromium.launch(executable_path=os.getenv("CHROMIUM"))
+    browser = pw.chromium.launch(executable_path=os.getenv("CHROMIUM"), chromium_sandbox=True)
     page = browser.new_page(service_workers="block")
     page.set_default_timeout(5000)
     errors = []
@@ -720,6 +720,53 @@ with sync_playwright() as pw:
       local.stop();
       local.leaveModel();
       rows.push(removed);
+      // Search by a complete filename. Expansion to a path does not
+      // disambiguate a duplicate or override a named directory.
+      const expanded='/workspace/A/Same.docx';
+      const named=async(next,target)=>{
+        const ticket=local.beginFileInput(),limit={check(cancel){
+          ticket.verify(cancel,'resumed',next);
+          return target;
+        }};
+        local.model('resumed',next,{waiting:ticket.offer,limit});
+        return local.openDocument(expanded,signal);
+      };
+      check((await named('dupes',{name:'Same.docx'})).choices.length===2);
+      check(!local.state().linked);
+      local.dismissDocuments();
+      rows.pop();
+      await rejected(()=>named('folder',{name:'Same.docx',directory:'B'}));
+      await rejected(()=>named('suffix',{name:'Other Same.docx'}));
+      check(!local.state().linked);
+      check((await named('unique',{name:'Same.docx',directory:'A'})).window==='61');
+      local.stop();
+      local.leaveModel();
+      rows.push(removed);
+      // An identical-byte replacement can invalidate the choice. Only
+      // re-list other locations, once, in the immediate following turn.
+      for(const mode of ['same','deleted','changed','away','stopped','missing']){
+        local.model('resumed','list-'+mode);
+        check((await request()).choices.length===2);
+        const ticket=local.beginFileInput();
+        local.model('resumed','choice-'+mode,{waiting:ticket.offer,limit:{},selectionOnly:true});
+        const previous=rows[1].acceptedRevision;
+        rows[1].acceptedRevision=previous+'8';
+        await rejected(()=>ticket.open(exact,signal,'resumed','choice-'+mode,1));
+        if(mode==='deleted')rows.pop();
+        if(mode==='away')local.model('other','different');
+        if(mode==='stopped')local.stop();
+        local.model('resumed',mode==='missing'?null:'next-'+mode);
+        if(mode==='same'){
+          check((await request()).choices.length===2);
+          await rejected(request);
+        }else if(mode==='changed')await rejected(()=>local.openDocument(expanded,signal));
+        else await rejected(request);
+        check(!local.state().linked);
+        if(mode==='deleted')rows.push(removed);
+        rows[1].acceptedRevision=previous;
+        local.leaveModel();
+      }
+      check(north.text==='Human draft 0'&&south.text==='Human draft 1');
       const freshChat=local.beginFileInput();
       local.model('resumed','10');
       check((await freshChat.open(exact,signal,'resumed','10')).window==='62');

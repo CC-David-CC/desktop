@@ -2404,7 +2404,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       consume(cancel,id,nextTurn);
       if(pending&&Number.isInteger(index)){
         if(!pending.rows[index])documentError();
-        return openDocument(raw,cancel,{offer:pending,index});
+        return openDocument(raw,cancel,{offer:pending,index,submitted:true});
       }
       if(index!==undefined||!raw.startsWith('/workspace/'))documentError();
       if(pending){
@@ -2422,10 +2422,22 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     const query=documents.documentQuery(raw);
     let requested;
     if(usingModel&&limit&&!pick&&!explicitPath){
-      requested=requestedTarget(cancel);
+      const again=limit.listAgain;
+      if(again&&typeof turn==='string'&&turn&&again.turn!==turn&&again.epoch+1===epoch&&
+         again.thread===thread&&again.workspace===workspace&&
+         performance.now()<again.until&&again.name===raw&&!query.path){
+        limit={};
+        requested={listOnly:raw};
+      }else requested=requestedTarget(cancel);
       if(requested.ordinary)requested=undefined;
-      else if(requested.listOnly?requested.listOnly!==raw:(query.path||requested.name!==query.name&&!requested.folder))
-        throw Error('The requested file does not match your selection. Reply with its full path.');
+      else {
+        // A model may expand a typed name to its full path. Verify the
+        // complete name and inventory below. Expansion cannot choose one
+        // of several copies, override a named folder or change a path.
+        const match=requested.listOnly ? requested.listOnly===raw :
+          requested.name ? requested.name===query.name : requested.folder&&!query.path;
+        if(!match)throw Error('The requested file does not match your selection. Reply with its full path.');
+      }
     }
     const existing=locations?.name===query.name?locations:null;
     if(explicitPath!==undefined&&(locations||!query.path||explicitPath!==raw))documentError();
@@ -2446,8 +2458,20 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       const {rows,verify}=await documents.findDocuments(ctx.files,query,current);
       current();
       const views=rows.map(file=>documentWindow({...file,owner},query.app));
-      if(existing&&(existing.rows.length!==rows.length||rows.some((file,i)=>file.path!==existing.rows[i].path||
-          file.sha256!==existing.rows[i].sha256||file.acceptedRevision!==existing.rows[i].acceptedRevision)))documentError();
+      if(existing){
+        if(existing.rows.length!==rows.length||rows.some((file,i)=>file.path!==existing.rows[i].path))documentError();
+        const changed=(file,i)=>file.sha256!==existing.rows[i].sha256||
+          file.acceptedRevision!==existing.rows[i].acceptedRevision;
+        if(rows.some(changed)){
+          // An exact human choice went stale. A later turn may refresh
+          // the same list once. Re-read the inventory and never open the
+          // last remaining copy, even when both files had identical bytes.
+          if(pick?.submitted&&usingModel&&limit&&typeof turn==='string'&&turn&&thread&&
+             rows.length>1&&changed(rows[pick.index],pick.index))
+            limit={listAgain:{name:query.name,workspace,thread,turn,epoch,until:performance.now()+120000}};
+          documentError();
+        }
+      }
       if(old&&!unchangedWindow(views[pick.index],old.views[pick.index]))documentError();
       if(listedWindow){
         const {w,entry}=listedWindow;
