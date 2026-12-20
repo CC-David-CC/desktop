@@ -2568,6 +2568,8 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       if(!rows[i])documentError();
       const view=views[i];
       if(listedWindow&&view?.w!==listedWindow.w)documentError();
+      if(query.app==='wordcraft'&&view&&!view.stamp&&slowWordcraft.has(view.w)&&here(view.w,workspace))
+        throw Error('This file already has a different or unavailable window. Check the editor first.');
       if(view&&(!view.editor||!view.stamp||craftOwners.has(view.w)))documentError();
       const check=guard=>{guard();if(!ctx.valid()||!active())stale();};
       return {file:rows[i],app:query.app,view,active,verify:guard=>verify(()=>check(guard)),
@@ -2589,6 +2591,8 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       next:'Use webos windows for the connected editor. Read the draft before editing.'};
   }
 
+  const slowWordcraft=new WeakSet();
+  const wordcraftWait='WordCraft took too long. When ready, connect the open window from Apps.';
   const extension={docx:'wordcraft',xlsx:'gridcraft',pptx:'deckcraft',pdf:'pdfcraft',sc:'solidcraft',pcraft:'photocraft',dxf:'cadcraft'};
   function open(query,cancel,proof,metric){
     if(!proof&&usingModel&&documents&&query.startsWith('/workspace/'))return openDocument(query,cancel);
@@ -2671,7 +2675,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       if(!existing&&desktop.active===w.id)desktop.activateWindow(source);
       highlight(w);
       // A pending editor launch waits only for its own workspace and window.
-      const waitForEditor=['cadcraft','solidcraft','photocraft','opencadstudio'].includes(app)?90000:30000;
+      const waitForEditor=['wordcraft','cadcraft','solidcraft','photocraft','opencadstudio'].includes(app)?90000:30000;
       let mount;
       notice='Opening '+label+'…';
       notify();
@@ -2706,6 +2710,13 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
             next:'webos use '+w.id};
         }
         await new Promise(resolve=>setTimeout(resolve,120));
+      }
+      if(app==='wordcraft'&&!signal.aborted&&inPlace()&&here(w,workspace)&&w.app===app){
+        slowWordcraft.add(w);
+        notice=wordcraftWait;
+        if(foreground())feedback(notice);
+        if(proof)throw Error(notice);
+        return {app,window:String(w.id),status:notice};
       }
       return {app,window:String(w.id),status:'Launched. Readiness unconfirmed. Check webos windows.'};
     },editable(extension[query.split('.').pop().toLowerCase()]||query.trim().toLowerCase())?inPlace:null);
@@ -3016,8 +3027,13 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     if(limit&&!requestedTarget(cancel).ordinary)documentError();
     if(selectionOnly||locations||placeChoices)documentError();
     const workspace=source.workspace, epoch=documentEpoch, prior=new Set(desktop.windows);
+    // A second request cannot clone a blank window still loading after a
+    // timeout. Never adopt it automatically or restrict the human launcher.
+    if(app==='wordcraft'&&desktop.windows.some(w=>slowWordcraft.has(w)&&here(w,workspace)&&
+       w.app===app&&!w.launchContext&&!candidate(w)?.editor.stamp()))throw Error(wordcraftWait);
     const result=await open(app,cancel,undefined,metric);
     const target=desktop.windows.find(w=>String(w.id)===result.window);
+    if(app==='wordcraft'&&slowWordcraft.has(target))throw Error(wordcraftWait);
     const entry=target&&listed.get(target);
     const check=guard=>{
       guard();
