@@ -1,5 +1,13 @@
 # Use Desktop with browser QCodex 0.179
 
+## Signed browser check on 21 December 2026
+
+[ksu.codes](https://ksu.codes/) · browser QCodex 0.179.0 · viewer `daa756588e8b`
+
+The signed-in directory listed **182 launchable apps**. Seven apps exposed model tools. Desktop and Catalog added two service entries, for 184 directory entries in total. Opening an app and editing its contents use different capabilities. Ask QCodex to list entries from `mcp__catalog__app_index` with their tool counts.
+
+In the PdfCraft run, QCodex saved a new PDF and opened the copy by its exact path. Desktop kept the original window on the same workspace. The browser identified separate windows and checked the account and path of each one. The original file kept its bytes and the copy reopened in a fresh browser with only page 2 rotated.
+
 ## Follow a saved PDF copy
 
 In the catalog build, QCodex can open a copy just created by its linked
