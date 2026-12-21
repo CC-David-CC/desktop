@@ -1,5 +1,19 @@
 # Use Desktop with browser QCodex 0.179
 
+## Follow a saved PDF copy
+
+In the catalog build, QCodex can open a copy just created by its linked
+PdfCraft window. The original stays open with its draft and undo history.
+Desktop verifies the exact path, Files revision and digest again, then checks
+both windows during writer setup. The permission is single use and belongs
+to the same conversation and workspace. It cannot select an arbitrary file.
+
+Run `node --test tests/qcodex-pdf-copy.test.mjs`. The tests cover a successful
+transfer, edits and replacements during the handoff, busy editors and
+cancellation. The original keeps its link when setup fails.
+
+## Earlier browser checks
+
 **20 December 2026** · [Desktop source 8de3a881](https://github.com/CC-David-CC/desktop/tree/8de3a881728b2470f38803798b0c800f23a34d0e) · [WebOS assembly 12f69a08](https://github.com/CC-David-CC/WebOS/tree/12f69a08059add02c2d55c896c86af15d8858b2f)
 
 ## Find and arrange a window

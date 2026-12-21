@@ -2489,9 +2489,16 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       return openDocument(raw,cancel,undefined,undefined,raw,editor);
     }};
   }
-  async function openDocument(raw,cancel,pick,listedWindow,explicitPath,editor){
+  // A successful create-only PDF save can authorize one explicit doc_open
+  // for that exact copy. Neither Files, a shell command nor supplied JSON
+  // can manufacture one of these in-memory proofs.
+  const pdfCopies=new WeakMap(),pdfTransitions=new WeakMap();
+  async function openDocument(raw,cancel,pick,listedWindow,explicitPath,editor,copy){
     const workspace=source.workspace,conversation=thread,epoch=documentEpoch;
-    const active=()=>home(workspace)&&epoch===documentEpoch&&conversation===thread&&apps().has('files');
+    if(copy&&(!pdfTransitions.has(copy)||raw!==copy.path||raw!==explicitPath||editor!=='pdfcraft'||
+       pick||listedWindow||locations||selectionOnly||!copy.current()))documentError();
+    const active=()=>home(workspace)&&epoch===documentEpoch&&conversation===thread&&apps().has('files')&&
+      (!copy||copy.current());
     const parsed=documents.documentQuery(raw);
     // A DXF can be opened with two editors. Resolve only this explicit
     // substitution, and keep the editor with a pending location choice.
@@ -2525,7 +2532,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     const old=pick?.offer;
     if(pick&&(!old||old!==existing||!old.rows[pick.index]||old.workspace!==workspace||
        old.thread!==thread||query.path&&old.rows[pick.index].path!==query.path))documentError();
-    if(grant){
+    if(grant&&!copy){
       if(grant.valid()&&query.app===grant.w.app&&query.path===grant.file.path)return {app:grant.w.app,path:'/workspace/'+grant.file.path,
         window:String(grant.w.id),status:'Already connected',linked:true};
       throw Error('Another editor is linked. Keep that document connected.');
@@ -2580,6 +2587,8 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       const i=explicitPath?rows.findIndex(row=>row.path===query.path):pick?.index??0;
       if(!rows[i])documentError();
       const view=views[i];
+      if(copy&&(view||query.app!=='pdfcraft'||raw!=='/workspace/'+rows[i].path||
+          rows[i].sha256!==copy.sha256||rows[i].acceptedRevision!==copy.acceptedRevision))documentError();
       if(listedWindow&&view?.w!==listedWindow.w)documentError();
       if(query.app==='wordcraft'&&view&&!view.stamp&&failedWordcraft.has(view.w)&&here(view.w,workspace))
         throw Error('This file already has a different or unavailable window. Check the editor first.');
@@ -2596,8 +2605,13 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
         }};
     },active);
     if(proof.answer)return proof.answer;
+    if(copy)pdfTransitions.set(proof,copy);
     const result=await open('/workspace/'+proof.file.path,cancel,proof);
     if(!proof.entry||!proof.active())documentError();
+    if(copy){
+      if(result.status!=='Ready')documentError();
+      pdfTransitions.set(proof.entry,copy);
+    }
     const linked=await share(result.window,cancel,true,proof.entry,proof.confirm);
     if(listedWindow)return linked;
     return {app:linked.app,window:linked.window,path:'/workspace/'+linked.path,status:result.status,linked:true,
@@ -2613,7 +2627,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     let wordTarget;
     const inPlace=()=>home(workspace)&&(!proof||proof.active())&&(!wordTarget||wordTarget());
     return exclusive(cancel,async(signal,guard,followMount)=>{
-      if(grant)throw Error('Already linked to window '+grant.w.id+'. Check webos windows. Only the user can close that link with ×.');
+      if(grant&&!pdfTransitions.get(proof)?.current())throw Error('Already linked to window '+grant.w.id+'. Check webos windows. Only the user can close that link with ×.');
       let app,path,file,existing;
       const menu=apps();
       if(query.startsWith('/workspace/')){
@@ -2789,7 +2803,9 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     const shared=together(chosen,workspace);
     return exclusive(cancel,async(signal,guard)=>{
       if(grant?.valid()&&String(grant.w.id)===number&&(!entry||entry.file===grant.file))return state().linked;
-      if(grant)throw Error('An editor is already connected. Check webos windows.');
+      const transfer=pdfTransitions.get(entry);
+      if(transfer&&(!transfer.current()||!confirm||!shared||!human))stale();
+      if(grant&&!transfer)throw Error('An editor is already connected. Check webos windows.');
       const target=candidate(desktop.windows.find(w=>String(w.id)===number));
       if(!target||craftOwners.has(target.w))throw Error('Choose a ready, unshared editor from webos windows.');
       const {w,editor,file}=target;
@@ -2852,6 +2868,13 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
         },
         end(message){if(grant===g)end(message);}
       };
+      // Keep the original connected through the Files read, launch, editor
+      // capture and final revision check. Only change the active writer.
+      // Neither the original window nor its draft or undo history is closed.
+      const previous=transfer?.source;
+      if(transfer&&(!transfer.current()||w.app!=='pdfcraft'||w===previous.w||
+         transfer.path!=='/workspace/'+file.path||w.launchContext?.sha256!==transfer.sha256||
+         w.launchContext?.acceptedRevision!==transfer.acceptedRevision))stale();
       grant=g;
       craftSessions.set(source,g);
       craftOwners.set(w,g);
@@ -2859,10 +2882,25 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
         try {
           await editor.openWriter(offer,g,AbortSignal.any([signal,g.signal]));
           guard();
-          if(!g.valid())stale();
+          // The editor may finish opening after either participant has
+          // moved on. The source is still reserved until this check passes.
+          if(!g.valid()||transfer&&(!transfer.unchanged()||w.launchContext!==binding||
+             editor.stamp()!==stamp))stale();
         } catch(error) {
-          if(grant===g)end(craftNames[w.app]+' is busy. Check the document and try connecting again.');
+          if(previous&&grant===g){
+            craftOwners.delete(w);
+            grant=previous;
+            craftSessions.set(source,previous);
+            controller.abort();
+            if(!previous.valid())end('Check the original PDF before reconnecting.');
+            notifyCraftWindows();
+          }else if(grant===g)end(craftNames[w.app]+' is busy. Check the document and try connecting again.');
           throw error;
+        } finally {
+          if(previous&&grant!==previous){
+            if(craftOwners.get(previous.w)===previous)craftOwners.delete(previous.w);
+            previous.controller.abort();
+          }
         }
       }else editor.onInput(()=>{
         // Invalidate arguments for the old selection without transferring
@@ -3109,6 +3147,13 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
        typeof name!=='string'||!/^[a-zA-Z0-9_-]{1,64}$/.test(name)||
        !input||typeof input!=='object'||Array.isArray(input))stale();
     const args=structuredClone(input);
+    if(app==='pdfcraft'&&name==='doc_open'&&args.path!=='/workspace/'+g.file.path){
+      const copy=pdfCopies.get(g);
+      pdfCopies.delete(g);
+      if(!copy||!copy.current()||args.path!==copy.path||Object.keys(args).length!==1)stale();
+      return reopenPdfCopy(copy,cancel);
+    }
+    if(app==='pdfcraft'&&name==='doc_save_copy')pdfCopies.delete(g);
     // Each hosted engine numbers its own documents. Only a desktop window
     // number is meaningful outside that engine. The linked writer addresses
     // the exact native document in its authenticated instruction.
@@ -3117,6 +3162,20 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     delete args.doc;
     if(['gridcraft','pdfcraft'].includes(app)&&Object.hasOwn(args,'window'))stale();
     return runWriter(g,linkId,app+'-mcp',{name,arguments:args},cancel);
+  }
+  async function reopenPdfCopy(copy,cancel){
+    pdfTransitions.set(copy,copy);
+    try {
+      const opened=await openDocument(copy.path,cancel,null,null,copy.path,'pdfcraft',copy);
+      cancel.throwIfAborted();
+      const next=grant;
+      if(!next?.valid()||next===copy.source||next.w.app!=='pdfcraft'||opened.window!==String(next.w.id)||
+          !next.writer||copy.path!==opened.path||copy.path!=='/workspace/'+next.file.path)stale();
+      // Finish the one authenticated operation on the newly verified writer.
+      return await runWriter(next,next.link,'pdfcraft-mcp',{name:'doc_open',arguments:{path:copy.path}},cancel);
+    } finally {
+      pdfTransitions.delete(copy);
+    }
   }
   function runWriter(g,linkId,id,args,cancel){
     return exclusive(cancel,async(signal,guard)=>{
@@ -3246,6 +3305,22 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
           'Read the current draft with webos read '+g.link+' before deciding what to do next.'};
       }
       g.done(id,args);
+      if(id==='pdfcraft-mcp'&&args.name==='doc_save_copy'&&result.status==='copied'&&
+         result.isError===false&&result.copyVersion&&g.valid()&&!result.refreshed){
+        const {sha256,acceptedRevision}=result.copyVersion;
+        const path=args.arguments.path,original=g.file,binding=g.w.launchContext,stamp=g.stamp;
+        const savedThread=thread,savedLink=g.link,workspace=source.workspace;
+        if(stamp&&typeof path==='string'&&path.startsWith('/workspace/')&&path!=='/workspace/'+original.path&&
+           typeof sha256==='string'&&/^[a-f0-9]{64}$/.test(sha256)&&typeof acceptedRevision==='string'&&
+           /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.[1-9][0-9]{0,18}$/.test(acceptedRevision)){
+          const unchanged=()=>!g.busy&&!g.signal.aborted&&craftOwners.get(g.w)===g&&
+            thread===savedThread&&home(workspace)&&candidate(g.w)?.editor===g.editor&&
+            g.file===original&&g.editor.resource()===original&&g.w.launchContext===binding&&
+            g.link===savedLink&&g.editor.stamp()===stamp;
+          pdfCopies.set(g,Object.freeze({source:g,path,sha256,acceptedRevision,unchanged,
+            current:()=>g.valid()&&unchanged()}));
+        }
+      }
       if(result.refreshed){
         g.link=link(g.w);
         return {...result,link:g.link,next:'Use this new link. The cursor moved to the end after another edit.'};
