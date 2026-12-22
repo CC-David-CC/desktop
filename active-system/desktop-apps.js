@@ -4150,7 +4150,9 @@ function assistantCommands(scope){
         }
         const encoded=JSON.stringify(result);
         if(!attached()||!bound()||!reviewCraft(c)&&!review.mutation&&documentStamp(c)!==stamp)return null;
-        if(encoded.length>65536)return {error:'Result too large. Request a smaller range.'};
+        const notebookPlot=terminal&&c.appId==='notebook'&&c.id==='notebook-cells'&&
+          Object.getOwnPropertyDescriptor(args,'action')?.value==='image';
+        if(encoded.length>(notebookPlot?4*1024*1024:65536))return {error:'Result too large. Request a smaller range.'};
         if(activity){
           activity.done(c.id,args,request.craftStep);
           activity=null;

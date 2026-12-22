@@ -45,6 +45,10 @@ with sync_playwright() as pw:
    value=await api.run(g.link,'notebook-cells',{action:'insert',revision:value.revision,position:2,type:'code',source:'print(x)'},signal);
    check(value.status==='inserted'&&api.state().linked?.link===g.link,'real insert should not cancel its link');
    value=await api.run(g.link,'notebook-cells',{action:'list'},signal);check(value.cells.length===2,'list updated cells');
+   const png='iVBORw0KGgo'+'A'.repeat(100000)+'==';
+   book.widgets[0].model.outputs.push({toJSON:()=>({data:{'image/png':png}})});
+   const image=await api.run(g.link,'notebook-cells',{action:'image',id,revision:value.revision,index:1},signal);
+   check(image.data===png&&image.data.length>65536,'plot passes the scoped image limit');
    book.widgets[0].model.sharedModel.setSource('human edit');
    check(api.state().linked?.link!==g.link,'human edit invalidates old link');
    await rejected(()=>api.run(g.link,'notebook-cells',{action:'list'},signal));
