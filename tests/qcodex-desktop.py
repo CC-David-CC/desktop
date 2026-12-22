@@ -233,6 +233,7 @@ function editor(id,path,app='wordcraft',account=owner,writer=false) {
     return {status:'inserted'};
   });
   if(app!=='deckcraft'&&app!=='pdfcraft'&&app!=='solidcraft')scope.register({id:'private',description:'Unrelated'},()=>{throw Error('unsupported operation')});
+  t.scope=scope;t.control=control;t.bridge=bridge;
   recordReviewVisibility(desktop,w);
   return t;
 }
@@ -265,6 +266,28 @@ with sync_playwright() as pw:
     page.add_script_tag(content=fixture)
     js=page.evaluate
     js("boot()")
+    js("""async()=>{
+      const n=editor(90,null,'notebook');
+      for(const id of ['notebook-read','notebook-write','notebook-run','notebook-output','notebook-cells']){
+        const parameters={type:'object',properties:{action:{type:'string'},source:{type:'string'}},additionalProperties:false};
+        n.scope.register({id,description:'Notebook test',parameters},async(args,{signal})=>{
+          const grant=n.control.claimCraftReview(signal,id,args);
+          check(grant&&await grant.verified());grant.check();
+          if(args.action==='write'){n.text=args.source;n.version++;}
+          grant.finish(n.bridge.stamp(),await n.bridge.capture());
+          return {action:args.action,text:n.text};
+        });
+      }
+      const row=api.directory().find(x=>x.window==='90');
+      check(row?.app==='notebook'&&row.access==='read-write','notebook discovery '+JSON.stringify({row,commands:registry.list().filter(c=>c.windowId==='90'),has:craftEditors.has(n.w),token:n.scope.documentToken()}));
+      const shared=await api.share('90',signal);
+      check(shared.app==='notebook','notebook connected');
+      check((await api.run(shared.link,'notebook-cells',{action:'list'},signal)).action==='list');
+      check((await api.run(shared.link,'notebook-cells',{action:'write',source:'print(2)'},signal)).text==='print(2)');
+      check((await api.run(shared.link,'notebook-cells',{action:'list'},signal)).text==='print(2)');
+      api.stop();n.dispose();n.node.remove();desktop.windows=desktop.windows.filter(w=>w.id!==90);
+    }""")
+    print('PASS Notebook listing, connection, revisioned actions and repeated calls')
     js("""async () => {
       const snapshot={...desktop}, records=desktop.windows.map(w=>({...w}));
       const data=(id,extra={})=>Object.assign(desktop.windows.find(w=>w.id===id),extra);

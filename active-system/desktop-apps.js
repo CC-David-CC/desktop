@@ -1634,7 +1634,7 @@ const craftTools=Object.freeze({
   photocraft:[],
   opencadstudio:[],
   cadcraft:['cad-inspect','cad-line','cad-circle','cad-rectangle','cad-dimension','cad-fit','cad-history'],
-  notebook:['notebook-read','notebook-write','notebook-run','notebook-output'],
+  notebook:['notebook-read','notebook-write','notebook-run','notebook-output','notebook-cells'],
   'terminal-arm64':['terminal-send','terminal-read']
 });
 const isProgram=id=>id==='notebook'||id==='terminal-arm64';
@@ -2054,7 +2054,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     typeof craftEditors.get(w)?.openWriter==='function';
   const stale=()=>{throw Error('Return to qcodex and check the current window in Apps.');};
   const requireActive=()=>foreground()||stale();
-  const editable=id=>isCraftApp(id)&&!isProgram(id);
+  const editable=id=>isCraftApp(id)&&(!isProgram(id)||id==='notebook');
   const apps=()=>desktopLauncherApps(source.app,connected);
   let grant,operation,notice='',thread,companion,placeChoices;
   if(!connected())stale();
@@ -2069,6 +2069,10 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     if(!connected()||!w||w.workspace!==source.workspace||w.ownerSub!==owner||!editable(w.app)||
        !here(w,source.workspace))return;
     const editor=craftEditors.get(w);
+    if(w.app==='notebook'){
+      const registered=window.codiDesktopCommands?.list()||[];
+      if(!craftTools.notebook.every(id=>registered.some(c=>c.appId==='notebook'&&c.windowId===String(w.id)&&c.id===id&&c.documentToken)))return;
+    }
     // These editors have no legacy command path. A partially mounted editor
     // cannot be listed for use, opened as ready or linked by window ID.
     if(['deckcraft','pdfcraft','solidcraft','photocraft','opencadstudio'].includes(w.app)&&(typeof editor?.mcp!=='function'||typeof editor.openWriter!=='function'))return;
@@ -2141,7 +2145,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       else{
         const read=privateWriter||ids.has(craftTools[w.app][0]);
         const write=privateWriter||[...ids].some(id=>['insert-text','format-selection','grid-set-cell','grid-set-cells',
-          'grid-format-cells','cad-line','cad-rectangle','cad-circle','cad-dimension'].includes(id));
+          'grid-format-cells','cad-line','cad-rectangle','cad-circle','cad-dimension','notebook-cells'].includes(id));
         row.access=write?(read?'read-write':'write'):read?'read':'none';
         if(row.access==='none')row.reason='No document tools';
         else{
@@ -2793,7 +2797,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     if(chosen&&weatherLocal(chosen)&&connected())throw Error('Weather uses no editor link. Use webos weather "CITY" --window '+number+'.');
     if(!human&&documents&&usingModel&&!grant){
       const target=candidate(chosen);
-      if(target?.file.path){
+      if(target?.file.path&&chosen.app!=='notebook'){
         const entry=listed.get(chosen);
         if(!entry||entry.file!==target.file||entry.editor!==target.editor||entry.binding!==chosen.launchContext||
            entry.workspace!==workspace||entry.stamp!==target.editor.stamp())stale();
@@ -3376,7 +3380,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
         current();
         // Use the same bounded native chain as Open WebUI. Never rebase
         // a new list on an unverified edit, a Save As or a different mount.
-        if(!g.list||g.step===6||performance.now()>=g.refresh){
+        if(!g.list||g.w.app==='notebook'||g.step===6||performance.now()>=g.refresh){
           // GridCraft can finish AutoSave while the user is reading or
           // the model is thinking. Require its native same-edit proof even
           // when the previous six-step list is too old for another action.
@@ -3658,7 +3662,7 @@ function assistantCommands(scope){
     const current=()=>!signal.aborted && live() && window.codiDesktopCommands===registry;
     const reviewVisible=w=>terminal?(context.permission.valid()&&w):w&&!w.minimized&&!w.rolled&&w.workspace===desktop.current&&reviewVisibility.get(w);
     const eligible=(c,w,view)=>current()&&session?.public?.kind==='registered'&&session.public.sub===owner&&
-      (terminal?reviewCraft(c)&&!isProgram(c.appId)&&context.permission.w===w:
+      (terminal?reviewCraft(c)&&(!isProgram(c.appId)||c.appId==='notebook')&&context.permission.w===w:
         c.appId!=='cadcraft'&&['ai-chat','open-webui'].includes(host.w.app))&&host.w.ownerSub===owner&&(terminal||desktop.active===host.w.id)&&
       context.guardSignal&&!context.guardSignal.aborted&&reviewVisible(host.w)&&reviewVisible(w)&&
       (reviewCraft(c)?w.ownerSub===owner&&craftEditors.has(w)&&(terminal||!document.hidden)&&
@@ -3737,7 +3741,7 @@ function assistantCommands(scope){
         const steps=permission&&(terminal||host.w.app==='open-webui')?{next:1,busy:false}:null;
         const program=permission&&isProgram(permission.w.app)?{input:false,read:false}:null;
         const commands=registry.list().filter(c=>c.id!=='new-blank'&&target(c)&&!assistantOpeningWindows.has(target(c))&&allowed(c,p)&&
-          (terminal?reviewCraft(c)&&!isProgram(c.appId)&&target(c)===permission?.w:c.appId!=='cadcraft')&&
+          (terminal?reviewCraft(c)&&(!isProgram(c.appId)||c.appId==='notebook')&&target(c)===permission?.w:c.appId!=='cadcraft')&&
           (!isProgram(c.appId)||context.guardSignal&&permission?.w===target(c)&&permission.valid())&&
           (!permission||!reviewCraft(c)||target(c)===permission.w)&&
           (!assistantDocumentApps.has(c.appId)||documentReview(c)&&c.documentToken&&mounted(c))&&
@@ -3864,7 +3868,9 @@ function assistantCommands(scope){
         if(isProgram(c.appId)){
           // Do not feed untrusted output back into a second action. A turn
           // can send one input, optionally followed by one requested read.
-          const input=['notebook-write','notebook-run','terminal-send'].includes(c.id);
+          const input=['notebook-write','notebook-run','terminal-send'].includes(c.id)||
+            c.id==='notebook-cells'&&['write','insert','remove','run'].includes(
+              Object.getOwnPropertyDescriptor(request.args||{},'action')?.value);
           if(!c.program||!c.permission||c.program.read||c.program.input&&(input||!c.steps))return expired;
           c.program[input?'input':'read']=true;
         }
