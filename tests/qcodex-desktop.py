@@ -278,14 +278,19 @@ with sync_playwright() as pw:
           return {action:args.action,text:n.text};
         });
       }
+      viewerProfile.qcodexEditors=[];
+      const disabled=qcodexDesktop(host,currentSession,{signal,notify(){}});
+      check(disabled.directory().find(x=>x.window==='90')?.access==='none','profile must disable an unpackaged notebook');
+      delete viewerProfile.qcodexEditors;
       const row=api.directory().find(x=>x.window==='90');
-      check(row?.app==='notebook'&&row.access==='read-write','notebook discovery '+JSON.stringify({row,commands:registry.list().filter(c=>c.windowId==='90'),has:craftEditors.has(n.w),token:n.scope.documentToken()}));
+      check(row?.app==='notebook'&&row.access==='read-write','notebook discovery');
       const shared=await api.share('90',signal);
       check(shared.app==='notebook','notebook connected');
       check((await api.run(shared.link,'notebook-cells',{action:'list'},signal)).action==='list');
       check((await api.run(shared.link,'notebook-cells',{action:'write',source:'print(2)'},signal)).text==='print(2)');
       check((await api.run(shared.link,'notebook-cells',{action:'list'},signal)).text==='print(2)');
       api.stop();n.dispose();n.node.remove();desktop.windows=desktop.windows.filter(w=>w.id!==90);
+      delete viewerProfile.qcodexEditors;
     }""")
     print('PASS Notebook listing, connection, revisioned actions and repeated calls')
     js("""async () => {

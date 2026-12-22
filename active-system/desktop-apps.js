@@ -2054,7 +2054,8 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     typeof craftEditors.get(w)?.openWriter==='function';
   const stale=()=>{throw Error('Return to qcodex and check the current window in Apps.');};
   const requireActive=()=>foreground()||stale();
-  const editable=id=>isCraftApp(id)&&(!isProgram(id)||id==='notebook');
+  const editable=id=>isCraftApp(id)&&(!isProgram(id)||id==='notebook')&&
+    (id!=='notebook'||hasEditor(id));
   const apps=()=>desktopLauncherApps(source.app,connected);
   let grant,operation,notice='',thread,companion,placeChoices;
   if(!connected())stale();
