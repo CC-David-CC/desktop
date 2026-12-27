@@ -2206,14 +2206,18 @@ function serialKey(e){
   if(text){e.preventDefault();e.stopPropagation();const output=e.currentTarget?.closest('.terminal-content')?.querySelector('[data-serial-view]');output?.followOutput?.();sendTerminal(Number(output?.dataset.terminalId),text);}
 }
 async function recoverDesktopSession(){
-  if(accountTransition||renewingIdentity)throw Error('Waiting for the current account operation.');
+  const session=currentSession;
+  if(!session||accountTransition||sessionEnding||renewingIdentity)throw Error('Waiting for the current account operation.');
   renewingIdentity=true;
   try{
     const {refreshRecoveryPolicy}=await import('./assets/desktop/recovery-policy.mjs');
     await refreshRecoveryPolicy(identityConfig);
-    try{await renewAccountSession(currentSession);}
+    if(currentSession!==session||accountTransition||sessionEnding)throw Error('Waiting for the current account operation.');
+    // A local guest has no server account to renew. Keep its in-tab files and drafts.
+    if(session.public.kind==='anonymous'&&!sessionAccounts.has(session))return;
+    try{await renewAccountSession(session);}
     catch(error){
-      if(error.status!==401)throw error;
+      if(error.status!==401||currentSession!==session)throw error;
       await endSession();
     }
   }finally{renewingIdentity=false;}
