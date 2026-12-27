@@ -1,5 +1,7 @@
 # Desktop / Workspace viewer source
 
+The [GuitarCraft integration](https://github.com/CC-David-CC/GuitarCraft/tree/webos-integration/webos) adds **Audio Tools → GuitarCraft** when its bundle is present. Guests can edit in temporary Files. Signed-in browser QCodex can open a score alongside the terminal if `guitarcraft` is enabled in the viewer’s editor list. The two participants share the score, cursor and undo history. A confirmed GP update ends the writer session. A PDF or other export keeps the score connected. The file name in the title bar follows the confirmed project binding.
+
 [Browser QCodex 0.179 on Desktop](docs/browser-qcodex-179.md) covers window controls, editor access and signed release checks.
 
 ## Getting a WebOS update

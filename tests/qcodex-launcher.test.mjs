@@ -5,9 +5,10 @@ import vm from 'node:vm';
 
 const source = readFileSync(new URL('../active-system/app.js', import.meta.url), 'utf8');
 const part = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
-function setup({signedIn = true, qcodex = true, arm64 = true, phone = false} = {}) {
+function setup({signedIn = true, qcodex = true, arm64 = true, phone = false, guitarcraft = false} = {}) {
   const subject = signedIn ? 'test-member' : null;
   const enabled = new Set(['terminal', ...(arm64 ? ['terminal-arm64'] : []), ...(qcodex ? ['qcodex'] : [])]);
+  if(guitarcraft)enabled.add('guitarcraft');
   const feedback = [];
   const layout = {};
   const scope = vm.createContext({
@@ -28,8 +29,20 @@ function setup({signedIn = true, qcodex = true, arm64 = true, phone = false} = {
   });
   const programming = desk.applicationItems().find(i=>i.name==='Programming').children;
   const ids = programming.map(i=>applicationIds[i.name]);
-  return {desk, ids, feedback, layout};
+  const audio=desk.applicationItems().find(i=>i.name==='Audio Tools')?.children ?? [];
+  return {desk, ids, feedback, layout, audio:audio.map(i=>applicationIds[i.name])};
 }
+
+test('GuitarCraft follows its audio bundle for signed-in accounts and guests without requiring a terminal', () => {
+  for (const signedIn of [false,true]) {
+    const {desk,audio}=setup({signedIn,guitarcraft:true,qcodex:false,arm64:false});
+    assert.equal(audio.filter(id=>id==='guitarcraft').length,1);
+    const w=desk.launch('guitarcraft');
+    assert.equal(w.app,'guitarcraft');
+    assert.ok(w.title.includes('GuitarCraft'));
+    assert.ok(!setup({signedIn}).audio.includes('guitarcraft'));
+  }
+});
 
 test('qcodex is a signed-in launcher that can be packaged independently of Terminal (ARM64)', () => {
   const {desk, ids, feedback} = setup({signedIn:false});
