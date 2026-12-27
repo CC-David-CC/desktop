@@ -3870,7 +3870,7 @@ function assistantCommands(scope){
           // Do not feed untrusted output back into a second action. A turn
           // can send one input, optionally followed by one requested read.
           const input=['notebook-write','notebook-run','terminal-send'].includes(c.id)||
-            c.id==='notebook-cells'&&['write','insert','remove','run'].includes(
+            c.id==='notebook-cells'&&['write','insert','remove','run','all','copy'].includes(
               Object.getOwnPropertyDescriptor(request.args||{},'action')?.value);
           if(!c.program||!c.permission||c.program.read||c.program.input&&(input||!c.steps))return expired;
           c.program[input?'input':'read']=true;
