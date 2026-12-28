@@ -1636,6 +1636,9 @@ class Desktop {
   localLeft(anchor) { if(!anchor)return 20;return Math.max(0,Math.min(resolution[0]-305,(anchor.getBoundingClientRect().left-this.root.getBoundingClientRect().left)/this.scaleFactor)); }
   localTop(anchor) {return anchor?(anchor.getBoundingClientRect().top-this.root.getBoundingClientRect().top)/this.scaleFactor:0;}
   appendNetworkInfo(popup){
+    // This menu describes the guest computer. The Cardboard edition has
+    // no guest runtime and should never ask for its network permissions.
+    if(this.isCardboardDesktop)return;
     const session=currentSession;
     const status=make('p','','Guest networking: loopback only. Try ping -c 2 localhost.');
     popup.append(make('h4','','Network'),make('div','status-line','Browser: '+(navigator.onLine?'online':'offline')),status);

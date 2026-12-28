@@ -53,3 +53,23 @@ test('incomplete Cardboard release stops before launching a partial desktop',asy
     assert.deepEqual(loaded,[]);
   }
 });
+
+test('only the regular desktop checks guest networking when the account menu opens',async()=>{
+  const app=source('app.js');
+  const method=app.slice(app.indexOf('  appendNetworkInfo(popup){'),app.indexOf('  showStatus(type,anchor)'));
+  let checks=0;
+  const rendered=[];
+  const menu=vm.runInNewContext('({'+method+'})',{
+    currentSession:{},navigator:{onLine:true},make:(_tag,_class,label)=>({label}),
+    guestNetworkAuthority:()=>({status:async()=>{checks++;return null;}})
+  });
+  const popup={append:(...nodes)=>rendered.push(...nodes)};
+  menu.isCardboardDesktop=true;
+  menu.appendNetworkInfo(popup);
+  assert.equal(checks,0);
+  assert.deepEqual(rendered,[]);
+  menu.isCardboardDesktop=false;
+  menu.appendNetworkInfo(popup);
+  assert.equal(checks,1);
+  assert.equal(rendered[0].label,'Network');
+});
