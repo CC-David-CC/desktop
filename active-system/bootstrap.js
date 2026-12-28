@@ -20,6 +20,14 @@
   if(!response.ok)throw Error('Viewer assembly profile unavailable');
   const profile=await response.json();
   if(profile.version!=='webos-existing-viewer/1'||!Array.isArray(profile.apps)||profile.apps.some(id=>typeof id!=='string'))throw Error('Invalid viewer assembly profile');
+  // Only the dedicated document selects this desktop. A URL parameter on
+  // the main site must never replace the user's regular app menu or layout.
+  if(document.documentElement?.dataset?.edition==='cardboard'){
+    const apps=['cardboard-studio','files','vectorcraft','account-management'];
+    if(!apps.every(id=>profile.apps.includes(id)))throw Error('Incomplete Cardboard edition');
+    Object.assign(profile,{edition:'cardboard',apps,guest:false,speech:false,offlineCache:false,
+      backgroundTools:[],accountCanaries:[],qcodexEditors:[]});
+  }
   Object.freeze(profile.apps);Object.defineProperty(window,'CODI_VIEWER_PROFILE',{value:Object.freeze(profile)});
   const controller=navigator.serviceWorker?.controller;
   if(controller&&new URL(controller.scriptURL).pathname.endsWith('/assets/desktop/offline-worker.js')){

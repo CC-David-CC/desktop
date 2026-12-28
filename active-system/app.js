@@ -90,6 +90,22 @@ let defaultPanelPins = ['files'];
 let desktopAgentOperations = null;
 const sessionAccounts=new WeakMap();
 const viewerProfile=window.CODI_VIEWER_PROFILE;
+const cardboardDesktop=viewerProfile.edition==='cardboard';
+function launchCardboardDesktop(session){
+  if(!cardboardDesktop||session!==currentSession)return;
+  const desktop=surfaces.get('Desktop');
+  if(!desktop)return;
+  const owner=signedInSubject();
+  if(!owner){
+    const button=desktop.root.querySelector('button.account');
+    if(button && identityConfig?.accounts?.actions?.includes('signin'))desktop.showAccountForm('signin',button);
+    return;
+  }
+  const win=desktop.windows.find(w=>w.app==='cardboard-studio'&&w.ownerSub===owner);
+  if(win){win.rolled=false;desktop.activateWindow(win);return;}
+  const created=desktop.launch('cardboard-studio');
+  if(created&&!desktop.mobile&&!created.restore){desktop.toggleMaximize(created);desktop.render();}
+}
 let pendingWebUI = new URL(location.href).searchParams.get('open')==='open-webui';
 function clearLinkedWebUI(){
   pendingWebUI=false;
@@ -205,6 +221,7 @@ const learningGames = Object.freeze({
 const drakonApps = Object.freeze({'drakon-python':'DRAKON Python','drakon-javascript':'DRAKON JavaScript','drakon-bash':'DRAKON Bash'});
 const integratedEditors = [
   ['motion-studio','Motion Studio','Animation & Video','image-editor'],
+  ['cardboard-studio','Cardboard Studio','CAD','replicad'],
   ['bimcraft','WebOS Building Modeler','CAD','replicad'],
   ['accounting','Accounting','Finance & Sales','document-editor'],
   ['expenses','Expenses','Finance & Sales','document-editor'],
@@ -664,8 +681,8 @@ const applicationMenuLabels=new Map(Object.values(applicationDisplayNames).map((
 const applicationMenuNames=new WeakMap();
 indexApplicationMenu(desktopMenu);
 
-const guestSignInApps=new Set(['ai-chat','open-webui','assistant','image-studio','gpu-text','ledger']);
-const signedInMenuApps=new Set(['qcodex','motion-studio','moodle','turnover','mailcraft','open-webui','ai-chat','assistant','account-management','webos-chat','remote-desktop']);
+const guestSignInApps=new Set([...(globalThis.CODI_VIEWER_PROFILE?.edition==='cardboard'?['cardboard-studio','account-management']:[]),'ai-chat','open-webui','assistant','image-studio','gpu-text','ledger']);
+const signedInMenuApps=new Set(['cardboard-studio','qcodex','motion-studio','moodle','turnover','mailcraft','open-webui','ai-chat','assistant','account-management','webos-chat','remote-desktop']);
 function visibleMenuEntries(entries, signedIn) {
   const visible=[];
   for(const entry of entries) {
@@ -721,16 +738,17 @@ class Desktop {
     this.render();
   }
   dispose(){this.observer.disconnect();}
-  layoutKey(owner){return JSON.stringify(['codi-window-layout/1',identityConfig?.identity?.issuer||location.origin,owner]);}
+  get isCardboardDesktop(){return globalThis.CODI_VIEWER_PROFILE?.edition==='cardboard';}
+  layoutKey(owner){return JSON.stringify([this.isCardboardDesktop?'cardboard-window-layout/1':'codi-window-layout/1',identityConfig?.identity?.issuer||location.origin,owner]);}
   saveLayout(){const owner=signedInSubject();if(!owner||this.layoutOwner!==owner)return true;try{const windows=this.windows.filter(w=>accountWindow(w)&&w.app!=='qcodex'&&!w.previewBytes&&!isAccountApp(w.app)&&w.launchContext?.storage!=='guest').slice(0,64).map(w=>{const saved=w.documentEditor||w.spreadsheet||w.editor||w.imageEditor||w.audioEditor||w.excalidraw||w.svgEditor||w.diagramsNet||w.replicad||w.logic||w.jsketcher||w.analogWorkbench||w.circuitjs||w.electronicsDesign||w.arduinoSimulator||w.picoSimulator||w.stitchConverter||w.embroideryStudio||w.notebook;const path=saved?.version&&typeof saved.path==='string'?saved.path:w.launchContext?.path,rect=w.desktopRect||windowRect(w),restore=w.desktopRect?w.desktopRestore:w.restore;return {id:w.id,app:w.app,title:w.title,workspace:w.workspace,x:rect.x,y:rect.y,w:rect.w,h:rect.h,minimized:!!w.minimized,rolled:!!w.rolled,restore:restore||undefined,tileSide:w.tileSide||undefined,tileSlot:Number.isInteger(w.tileSlot)?w.tileSlot:undefined,path,storage:w.launchContext?.storage,sha256:w.launchContext?.sha256,mirrorVersion:w.app==='audio-editor'&&w.launchContext?.storage==='mirror'?w.launchContext.mirrorVersion:undefined,textDraftId:w.app==='text'?w.textDraftId:undefined,wordcraftDraftId:w.app==='wordcraft'?w.wordcraftDraftId:undefined,pdfcraftDraftId:w.app==='pdfcraft'?w.pdfcraftDraftId:undefined,gridcraftDraftId:w.app==='gridcraft'?w.gridcraftDraftId:undefined,deckcraftDraftId:w.app==='deckcraft'?w.deckcraftDraftId:undefined,wordcraftRecoveryAsCopy:w.app==='wordcraft'&&w.wordcraftRecoveryAsCopy?true:undefined,pdfcraftRecoveryAsCopy:w.app==='pdfcraft'&&w.pdfcraftRecoveryAsCopy?true:undefined,gridcraftRecoveryAsCopy:w.app==='gridcraft'&&w.gridcraftRecoveryAsCopy?true:undefined,deckcraftRecoveryAsCopy:w.app==='deckcraft'&&w.deckcraftRecoveryAsCopy?true:undefined,...(layerAccountApps.includes(w.app)?{[w.app+'DraftId']:w[w.app+'DraftId'],[w.app+'RecoveryAsCopy']:w[w.app+'RecoveryAsCopy']===true||undefined}:{})};});localStorage.setItem(this.layoutKey(owner),JSON.stringify({version:1,current:this.current,active:this.active,windows}));return true;}catch(error){console.warn('Could not save window layout:',error.message);return false;}}
   restoreLayout(){const owner=signedInSubject();if(!owner||this.layoutOwner===owner)return;this.layoutOwner=owner;this.windows=[];this.current=0;this.active=null;try{const raw=localStorage.getItem(this.layoutKey(owner));if(!raw||raw.length>65536)return;const data=JSON.parse(raw),allowed=new Set([...['mailcraft', 'account-management', 'ledger', 'gpu-text', 'image-studio'].filter(enabledApp),...(enabledApp('metriccraft')?['metriccraft']:[]),...(enabledApp('projectcraft')?['projectcraft']:[]),...(enabledApp('riscv-rust')?['riscv-rust']:[]),...(enabledApp('esp32sim')?['esp32sim']:[]),...(enabledApp('softfpga')?['softfpga']:[]),...(enabledApp('circuit-lab')?['circuit-lab']:[]),...(enabledApp('opencadstudio')?['opencadstudio']:[]),...(enabledApp('picasso-suite')?['picasso-suite']:[]),...(enabledApp('align')?['align']:[]),...(enabledApp('earthcraft')?['earthcraft']:[]),...(enabledApp('textcraft')?['textcraft']:[]),...(enabledApp('suhina')?['suhina']:[]),...(enabledApp('retake')?['retake']:[]),...(enabledApp('pro-wave')?['pro-wave']:[]),...(enabledApp('oxiguitar')?['oxiguitar']:[]),...(enabledApp('guitarcraft')?['guitarcraft']:[]),...(enabledApp('mixstudio')?['mixstudio']:[]),...(enabledApp('lemon-studio')?['lemon-studio']:[]),...(enabledApp('honeydew')?['honeydew']:[]),...(enabledApp('procraft')?['procraft']:[]),...(enabledApp('pixelcraft')?['pixelcraft']:[]),...(enabledApp('chromaforge')?['chromaforge']:[]),...(enabledApp('firecraft')?['firecraft']:[]),...(enabledApp('oxybrush')?['oxybrush']:[]),...(enabledApp('humanmotioncraft')?['humanmotioncraft']:[]),...(enabledApp('hdl-workbench')?['hdl-workbench']:[]),...(enabledApp('tracedraw')?['tracedraw']:[]),...(enabledApp('scriobh')?['scriobh']:[]),...(enabledApp('mathcraft2')?['mathcraft2']:[]),...(enabledApp('subcraft')?['subcraft']:[]),...(enabledApp('transit')?['transit']:[]),...(enabledApp('paintcraft')?['paintcraft']:[]),...(enabledApp('paint-rs')?['paint-rs']:[]),...(enabledApp('cuepool')?['cuepool']:[]),...(enabledApp('matcraft')?['matcraft']:[]),...integratedEditors.map(([id])=>id).filter(enabledApp),...(enabledApp('clothcraft')?['clothcraft']:[]),...(enabledApp('notecraft')?['notecraft']:[]),...(enabledApp('i-success')?['i-success']:[]),...(enabledApp('narrator')?['narrator']:[]),...Object.keys(drakonApps).filter(enabledApp),...Object.keys(learningGames).filter(enabledApp),...(enabledApp('mathcraft')?['mathcraft']:[]),'weather','weather-maps','wordcraft','pdfcraft','gridcraft','deckcraft',...layerAccountApps.filter(enabledApp),'microduck','terminal','files','browser','text','document-editor','spreadsheet','data-explorer','pdf-viewer','image-editor','calculator','help','audio-editor','gcode-preview','kiri-moto','mesh-tool','excalidraw','svg-editor','replicad','diagrams-net','notebook','arduino-simulator','pico-simulator','analog-workbench','circuitjs','jsketcher','electronics-design','digital-logic','embroidery-studio','stitch-converter','falling-blocks','owl-companion','physics-playground','snake-garden','clockwork-room','chess-study','solitaire','sky-courier','marble-works','stack-balance','crystal-defense','drone-circuit','reactive-control-desk','story-cards','expression-puppet','rhythm-garden','lantern-leap','garden-defense','pocket-rally','sling-targets','gravity-pinball','kinetic-relay','tabletop-bot-arena','pocket-golf','target-garden','orbital-courier','clockwork-quest','memory-garden']);if(data?.version!==1||!Array.isArray(data.windows)||data.windows.length>64)return;const seen=new Set();for(const v of data.windows){if(!v||!allowed.has(v.app)||!Number.isSafeInteger(v.id)||v.id<1||seen.has(v.id)||![v.x,v.y,v.w,v.h,v.workspace].every(Number.isFinite))continue;seen.add(v.id);const win={id:v.id,app:v.app,title:typeof v.title==='string'?v.title.slice(0,256):v.app,workspace:Math.max(0,Math.min(2,Math.floor(v.workspace))),x:v.x,y:v.y,w:Math.max(300,Math.min(4000,v.w)),h:Math.max(150,Math.min(4000,v.h)),minimized:!!v.minimized,rolled:!!v.rolled};if(['left','right','top','bottom'].includes(v.tileSide))win.tileSide=v.tileSide;if(Number.isInteger(v.tileSlot)&&v.tileSlot>=0&&v.tileSlot<4){win.tileSlot=v.tileSlot;delete win.tileSide;}if(v.restore&&[v.restore.x,v.restore.y,v.restore.w,v.restore.h].every(Number.isFinite)&&v.restore.w>0&&v.restore.h>0)win.restore={x:v.restore.x,y:v.restore.y,w:Math.min(4000,v.restore.w),h:Math.min(4000,v.restore.h)};if(v.storage==='account'&&typeof v.path==='string'&&!v.path.startsWith('/')&&v.path.length<=2048){win.launchContext=Object.freeze({version:1,storage:'account',path:v.path,sha256:v.sha256,owner,...(Object.hasOwn(accountDocumentNames,v.app)?{restore:true}:{})});win.ownerSub=owner;}else if(typeof v.path==='string'&&v.path.startsWith('/')&&v.path.length<=2048){win.launchContext=Object.freeze({version:1,storage:'mirror',path:v.path,owner,...(v.app==='audio-editor'&&v.storage==='mirror'&&/^[0-9a-f]{64}$/.test(v.sha256)&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v.mirrorVersion)?{sha256:v.sha256,mirrorVersion:v.mirrorVersion}:{}),...(['notebook','replicad','embroidery-studio'].includes(v.app)&&/^[0-9a-f]{64}$/.test(v.sha256)?{sha256:v.sha256}:{})});win.ownerSub=owner;}if(v.app==='text'&&typeof v.textDraftId==='string'&&/^[0-9a-f-]{36}$/.test(v.textDraftId))win.textDraftId=v.textDraftId;if(v.app==='wordcraft'&&typeof v.wordcraftDraftId==='string'&&/^[0-9a-f-]{36}$/.test(v.wordcraftDraftId))win.wordcraftDraftId=v.wordcraftDraftId;if(v.app==='pdfcraft'&&typeof v.pdfcraftDraftId==='string'&&/^[0-9a-f-]{36}$/.test(v.pdfcraftDraftId))win.pdfcraftDraftId=v.pdfcraftDraftId;if(v.app==='gridcraft'&&typeof v.gridcraftDraftId==='string'&&/^[0-9a-f-]{36}$/.test(v.gridcraftDraftId))win.gridcraftDraftId=v.gridcraftDraftId;if(v.app==='gridcraft'&&v.gridcraftRecoveryAsCopy===true)win.gridcraftRecoveryAsCopy=true;if(v.app==='deckcraft'&&typeof v.deckcraftDraftId==='string'&&/^[0-9a-f-]{36}$/.test(v.deckcraftDraftId))win.deckcraftDraftId=v.deckcraftDraftId;if(v.app==='deckcraft'&&v.deckcraftRecoveryAsCopy===true)win.deckcraftRecoveryAsCopy=true;if(layerAccountApps.includes(v.app)){const draft=v.app+'DraftId',copy=v.app+'RecoveryAsCopy';if(typeof v[draft]==='string'&&/^[0-9a-f-]{36}$/.test(v[draft]))win[draft]=v[draft];if(v[copy]===true)win[copy]=true;}if(v.app==='wordcraft'&&v.wordcraftRecoveryAsCopy===true)win.wordcraftRecoveryAsCopy=true;if(v.app==='pdfcraft'&&v.pdfcraftRecoveryAsCopy===true)win.pdfcraftRecoveryAsCopy=true;
       // Registered windows rebind to the current subject before their app mounts.
       // The persisted layout has no trusted session fields.
-      if (['moodle','open-webui','ai-chat','assistant','turnover','town-clerk','motion-studio','mailcraft','account-management','ledger','gpu-text','image-studio'].includes(win.app)) win.ownerSub = owner;
-      this.windows.push(win);
+      if (['cardboard-studio','moodle','open-webui','ai-chat','assistant','turnover','town-clerk','motion-studio','mailcraft','account-management','ledger','gpu-text','image-studio'].includes(win.app)) win.ownerSub = owner;
+      if(!this.isCardboardDesktop||enabledApp(win.app))this.windows.push(win);
     }
     this.current=Math.max(0,Math.min(2,Math.floor(data.current)||0));this.active=seen.has(data.active)?data.active:null;this.nextId=Math.max(10,...seen)+1;}catch(error){console.warn('Could not restore window layout:',error.message);}}
-  get pins(){return (panelPins?.pins(this.current)??this.initialPins??defaultPanelPins).filter(availableApplication);}
+  get pins(){return (panelPins?.pins(this.current)??this.initialPins??defaultPanelPins).filter(app=>availableApplication(app)&&(!this.isCardboardDesktop||(enabledApp(app)&&(signedInSubject()||!signedInMenuApps.has(app)))));}
   panelWidth(){return this.mobile?52:72;}
   workWidth(){return Math.max(1,this.viewport.clientWidth-(this.phoneApp?0:this.panelWidth()));}
   largeWorkspace(){return this.viewport.clientWidth>1920&&this.viewport.clientHeight>1080;}
@@ -878,6 +896,12 @@ class Desktop {
     this.saveLayout();
   }
   applicationItems(){
+    if(this.isCardboardDesktop)return [
+      {name:'Cardboard Studio',icon:'replicad'},
+      {name:'Files',icon:reference.icons.files},
+      {name:'VectorCraft',icon:'image-editor'},
+      {name:'Account Management',icon:'account-management'}
+    ];
     const apps=accountApplications();
     const menu=visibleMenuEntries(desktopMenu,!!signedInSubject());
     return apps.length?[{name:'YOUR APP HERE',icon:'prototype-canvas',children:apps.map(entry=>({name:entry.name,icon:entry.icon,action:()=>this.launch(entry.id)}))},...menu]:menu;
@@ -1511,6 +1535,7 @@ class Desktop {
        !this.windows.includes(beside)||beside.minimized||beside.rolled||!accountWindow(beside)))return null;
     if(!enabledApp(app)){feedback('This app is not enabled in this test release.');return null;}
     if(app==='motion-studio'&&!signedInSubject()){feedback('Sign in to use Motion Studio.');return null;}
+    if(app==='cardboard-studio'&&!signedInSubject()){feedback('Sign in to open Cardboard Studio.');return null;}
     if(app==='turnover'&&!signedInSubject()){feedback('Sign in to view assigned turnovers.');return null;}
     if(app==='remote-desktop'&&!signedInSubject()){feedback('Sign in to use Remote Desktop.');return null;}
     if(['gpu-text','image-studio'].includes(app)&&!signedInSubject()){feedback('Sign in to use GPU apps.');return null;}
@@ -1552,7 +1577,7 @@ class Desktop {
       w.cadcraftNewSettings=JSON.stringify({metric:source.metric});
     if(companion&&app==='opencadstudio'&&source.metric===true)
       w.opencadstudioNewSettings=JSON.stringify({metric:true});
-    if(['moodle','open-webui','ai-chat','assistant','qcodex','account-management','webos-chat','remote-desktop','turnover','town-clerk','motion-studio','mailcraft','ledger','gpu-text','image-studio'].includes(app))w.ownerSub=signedInSubject();
+    if(['cardboard-studio','moodle','open-webui','ai-chat','assistant','qcodex','account-management','webos-chat','remote-desktop','turnover','town-clerk','motion-studio','mailcraft','ledger','gpu-text','image-studio'].includes(app))w.ownerSub=signedInSubject();
     const paired=beside&&(!background||beside.workspace!==this.current)&&this.placeCompanion(beside,w);
     this.windows.push(w);
     if(!background){
@@ -1719,6 +1744,21 @@ class Desktop {
         submit.disabled=false;cancel.disabled=false;submit.textContent=mode==='register'?'Register':'Sign in';
       }
     });
+    if(this.isCardboardDesktop){
+      const heading=popup.querySelector('h3');
+      if(heading)heading.textContent=mode==='register'?'Create a WebOS account':'Sign in to Cardboard Studio';
+      if(mode==='signin'){
+        const hint=form.querySelector('.account-hint');
+        if(hint)hint.textContent='Use the same username and password as ksu.codes.';
+      }
+      const alternate=mode==='signin'?'register':'signin';
+      if(identityConfig?.accounts?.actions?.includes(alternate)){
+        const swap=textButton(alternate==='register'?'Register':'Sign in',()=>{
+          if(!submit.disabled)this.showAccountForm(alternate,anchor);
+        });
+        swap.type='button';actions.append(swap);actions.style.flexWrap='wrap';
+      }
+    }
     popup.append(form);this.root.append(popup);applyScreenKeyboardPolicy(form);this.popupBackdrop();this.positionPopup(popup,this.localLeft(anchor),this.localTop(anchor));
     if(resume)error.focus();
   }
@@ -2259,8 +2299,13 @@ async function initializeSession(){
   if(identityConfig.identity.mode==='server')identityTimer=setInterval(maintainIdentity,30000);
   for(const surface of surfaces.values()){surface.restoreLayout();surface.render();}
   if(pendingWebUI)setTimeout(launchLinkedWebUI,0);
+  if(cardboardDesktop)setTimeout(()=>launchCardboardDesktop(session),0);
   if (session.public.kind === 'anonymous') {
     if(!desktopLifecycle)void startSessionLifecycle(session,identityConfig);
+    return;
+  }
+  if(globalThis.CODI_VIEWER_PROFILE?.edition==='cardboard'){
+    if(identityConfig.desktopLifecycle)void startSessionLifecycle(session,identityConfig);
     return;
   }
   void accountServices.restoreTextRecovery({desktops:[...surfaces.values()],accountId:session.public.sub,valid:()=>currentSession===session&&signedInSubject()===session.public.sub});
@@ -2409,7 +2454,8 @@ async function changeAccount(mode,username='',password='',stillWanted=()=>true,o
     loadAccountPanelPins();
     // This release uses the shared server-authoritative account file service.
     for(const surface of surfaces.values()){surface.closePopups();surface.restoreLayout();surface.render();}
-  if(pendingWebUI)setTimeout(launchLinkedWebUI,0);
+    if(pendingWebUI)setTimeout(launchLinkedWebUI,0);
+    if(globalThis.CODI_VIEWER_PROFILE?.edition==='cardboard'&&next.public.kind==='registered')setTimeout(()=>launchCardboardDesktop(next),0);
     if(v86Instance&&guestFiles.ready)v86Instance.create_file('/session.json',new TextEncoder().encode(JSON.stringify({sessionId:next.id,kind:next.kind,displayName:next.displayName}))).catch(()=>{});
     const verified=transfer?.verified?' Verified '+transfer.verified+' guest file'+(transfer.verified===1?'':'s')+'.':'';
     if(mode==='register'&&identityConfig?.codiCoin?.signupAmount){
@@ -2608,7 +2654,7 @@ function trackSessionEdits(){
     for(const event of ['input','change']){desktop.root.addEventListener(event,mark,true);cleanup.push(()=>desktop.root.removeEventListener(event,mark,true));}
     for(const win of desktop.root.querySelectorAll('.window')){
       const w=desktop.windows.find(item=>item.id===Number(win.dataset.window)),text=win.querySelector('.codi-text-editor .cm-content');
-      const life=['motion-studio',...Object.keys(drakonApps),'narrator','mathcraft','text','wordcraft','pdfcraft','gridcraft','deckcraft',...layerAccountApps,'guitarcraft','document-editor','image-editor','audio-editor','spreadsheet','data-explorer'].includes(w?.app)?win.appView?.lifecycle:undefined;
+      const life=['cardboard-studio','motion-studio',...Object.keys(drakonApps),'narrator','mathcraft','text','wordcraft','pdfcraft','gridcraft','deckcraft',...layerAccountApps,'guitarcraft','document-editor','image-editor','audio-editor','spreadsheet','data-explorer'].includes(w?.app)?win.appView?.lifecycle:undefined;
       if(w&&life!==undefined){try{if(!life||typeof life.snapshot!=='function'||typeof life.subscribe!=='function'||typeof life.quiesce!=='function')throw Error('Invalid app lifecycle.');const off=life.subscribe(mark);if(typeof off!=='function')throw Error('Invalid app lifecycle subscription.');cleanup.push(off);const initial=read(life);tracked.push({desktop,w,win,life,initial});if(w.app==='text')textTracked.add(w);else if(w.app==='document-editor')documentTracked.add(w);else if(w.app==='image-editor')imageTracked.add(w);else if(w.app==='audio-editor')audioTracked.add(w);else if(w.app==='spreadsheet')spreadsheetTracked.add(w);else if(w.app==='data-explorer')dataExplorerTracked.add(w);}catch(error){console.error('App lifecycle unavailable:',error);invalid=true;}}
       else if(w&&text){const observer=new MutationObserver(mark);observer.observe(text,{childList:true,characterData:true,subtree:true});observers.push(observer);textTracked.add(w);}
       else if(w?.app==='text'){invalid=true;}
