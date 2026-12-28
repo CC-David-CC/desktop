@@ -44,8 +44,21 @@ export function createPanelPins(onChange) {
   }
   async function reload(active, context, valid) {
     let version;
-    try { version = await context.files.version(settingsPath); }
-    catch (error) { if (error.status !== 404) throw error; }
+    const {files} = context;
+    try {
+      // A new workspace normally has no settings. The batch operation can
+      // report absence without a failed HTTP request. Deferred can also mean
+      // over 32 MiB, so preserve the existing size check for a present file.
+      if (files.versions && files.list) {
+        [version] = await files.versions([settingsPath]);
+        if (!valid()) return;
+        if (!version) {
+          const {entries} = await files.list('');
+          if (!valid()) return;
+          if (entries.some(entry => entry.name === settingsPath)) version = await files.version(settingsPath);
+        }
+      } else version = await files.version(settingsPath);
+    } catch (error) { if (error.status !== 404) throw error; }
     if (!valid()) return;
     if (!version) {
       accept(active, null, new Map());
