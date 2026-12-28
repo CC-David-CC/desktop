@@ -91,6 +91,42 @@ let desktopAgentOperations = null;
 const sessionAccounts=new WeakMap();
 const viewerProfile=window.CODI_VIEWER_PROFILE;
 const cardboardDesktop=viewerProfile.edition==='cardboard';
+// VectorCraft's current browser build requires a WebGL 2 surface. The
+// workshop and its export paths work independently, including on CPUs.
+function canStartVectorCraft(){
+  const canvas=document.createElement('canvas');
+  canvas.width=canvas.height=1;
+  let gl;
+  try{
+    gl=canvas.getContext('webgl2');
+    return !!gl&&!gl.isContextLost();
+  }catch{return false;}
+  finally{try{gl?.getExtension('WEBGL_lose_context')?.loseContext();}catch{}}
+}
+function vectorCraftNotice(desktop){
+  const session=currentSession;
+  const dialog=make('dialog','codi-confirm-dialog');
+  const title=make('h2','','VectorCraft needs WebGL 2');
+  const message=make('p','','This browser cannot open the vector editor. You can still design in Cardboard Studio and export the PDF, AI or ZIP. Open Files to download a saved copy for another computer.');
+  title.id='cardboard-vector-title';
+  message.id='cardboard-vector-help';
+  dialog.setAttribute('aria-labelledby',title.id);
+  dialog.setAttribute('aria-describedby',message.id);
+  const controls=make('div','codi-confirm-actions');
+  const finish=files=>{
+    dialog.close();
+    dialog.remove();
+    if(currentSession!==session)return;
+    if(files)desktop.launch('files');
+    else launchCardboardDesktop(session);
+  };
+  controls.append(textButton('Back to Cardboard',()=>finish(false)),textButton('Open Files',()=>finish(true)));
+  dialog.append(title,message,controls);
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  document.body.append(dialog);
+  dialog.showModal();
+  controls.firstElementChild.focus();
+}
 function launchCardboardDesktop(session){
   if(!cardboardDesktop||session!==currentSession)return;
   const desktop=surfaces.get('Desktop');
@@ -1472,6 +1508,7 @@ class Desktop {
     }
     const existing=this.activateAccountFile(resource,matchAppOnly||pinnedWord?app:null);if(existing)return existing;
     const w=this.launch(app,resource.path.split('/').pop()+' — '+accountDocumentNames[app],undefined,beside,source);
+    if(!w && this.isCardboardDesktop && app==='vectorcraft' && document.getElementById('cardboard-vector-title'))throw Error('VectorCraft needs WebGL 2. Your file is unchanged.');
     if(!w)throw Error('Window changed before opening.');
     w.launchContext=Object.freeze({version:1,storage:'account',path:resource.path,sha256:resource.sha256,...revision,owner:resource.owner});w.ownerSub=resource.owner;this.saveLayout();return w;
   }
@@ -1550,6 +1587,10 @@ class Desktop {
     if(app==='mailcraft'&&!signedInSubject()){feedback('Sign in to use MailCraft.');return null;}
     const personal=accountApp(app);
     if(isAccountApp(app)&&!personal){feedback('Sign in to open your apps.');return null;}
+    if(this.isCardboardDesktop&&app==='vectorcraft'&&!canStartVectorCraft()){
+      vectorCraftNotice(this);
+      return null;
+    }
     const names={moodle:'Classes','account-management':'Account Management','ledger':'Ledger','image-studio':'Image Studio','gpu-text':'GPU Text','mailcraft':'MailCraft','metriccraft':'MetricCraft',freedawm:'FreeDAWm',lovecraft:'LoveCraft','remote-desktop':'Remote Desktop','rustirc':'RustIRC','open-webui':'Open WebUI','ai-chat':'AI Chat','assistant':'Assistant','webos-chat':'WebOS Chat','gpu-monitor':'GPU Monitor','projectcraft':'ProjectCraft','riscv-rust':'RISC-V Machine Lab','esp32sim':'ESP32 Firmware Lab','softfpga':'Virtual FPGA Board','circuit-lab':'Circuit Lab','opencadstudio':'OpenCADStudio','picasso-suite':'Picasso Suite','align':'Align','earthcraft':'EarthCraft','textcraft':'TextCraft','suhina':'Suhina','retake':'Retake','pro-wave':'Pro Wave','oxiguitar':'OxiGuitar','guitarcraft':'GuitarCraft','mixstudio':'MixStudio','lemon-studio':'Lemon Studio','honeydew':'Honeydew','procraft':'ProCraft','pixelcraft':'PixelCraft','chromaforge':'LightCraft Classic','firecraft':'FireCraft','oxybrush':'OxyBrush','humanmotioncraft':'HumanMotionCraft','hdl-workbench':'HDL Workbench',tracedraw:'TraceDraw',scriobh:'Scríobh',mathcraft2:'MathCraft2',subcraft:'SubCraft',transit:'Transit',paintcraft:'PaintCraft','paint-rs':'Paint.RS',cuepool:'CuePool',matcraft:'MatCraft',...integratedEditorNames,clothcraft:'ClothCraft',notecraft:'NoteCraft','i-success':'I-SUCCESS',narrator:'Narrator',...drakonApps,...learningGames,mathcraft:'MathCraft',weather:'Weather','weather-maps':'Weather Maps',wordcraft:'WordCraft',pdfcraft:'PdfCraft',gridcraft:'GridCraft',deckcraft:'DeckCraft',photocraft:'PhotoCraft',vectorcraft:'VectorCraft',figcraft:'FigCraft',anicraft:'AniCraft',lightcraft:'LightCraft',designcraft:'DesignCraft',soundcraft:'SoundCraft',filmcraft:'FilmCraft',effectcraft:'EffectCraft',cadcraft:'CADCraft',texturecraft:'TextureCraft',materialcraft:'MaterialCraft',sketchcraft:'SketchCraft',solidcraft:'SolidCraft',pcbcraft:'PCBCraft',fieldcraft:'FieldCraft',microduck:'Microduck','falling-blocks':'Falling Blocks (preview)','owl-companion':'Owl Companion (preview)','physics-playground':'Physics Playground (preview)','snake-garden':'Snake Garden (preview)','clockwork-room':'Clockwork Room (preview)','chess-study':'Chess Study (preview)',solitaire:'Solitaire (preview)','sky-courier':'Sky Courier (preview)','marble-works':'Marble Works (preview)','stack-balance':'Stack & Balance (preview)','crystal-defense':'Crystal Defense (preview)','drone-circuit':'Drone Circuit (preview)','reactive-control-desk':'Reactive Control Desk (preview)','story-cards':'Story Cards (preview)','expression-puppet':'Expression Puppet (preview)','rhythm-garden':'Rhythm Garden (preview)','lantern-leap':'Lantern Leap (preview)','garden-defense':'Garden Defense (preview)','pocket-rally':'Pocket Rally (preview)','sling-targets':'Sling Targets (preview)','gravity-pinball':'Gravity Pinball (preview)','kinetic-relay':'Kinetic Relay (preview)','tabletop-bot-arena':'Tabletop Bot Arena (preview)','pocket-golf':'Pocket Golf (preview)','target-garden':'Target Garden (preview)','orbital-courier':'Orbital Courier (preview)','clockwork-quest':'Clockwork Quest (preview)','memory-garden':'Memory Garden (preview)',browser:'Browser',terminal:'Terminal — guest',files:'Home — Files',text:'Untitled — Text Editor','document-editor':'Untitled — Document Editor','pdf-viewer':'PDF Viewer',spreadsheet:'Untitled — Spreadsheet','data-explorer':'Data Explorer','audio-editor':'Audio Editor','gcode-preview':'G-code Preview','excalidraw':'Excalidraw','svg-editor':'SVG-edit','diagrams-net':'diagrams.net',notebook:'Python Notebook','arduino-simulator':'Arduino Simulator','pico-simulator':'Pico Simulator','analog-workbench':'Analog Workbench','circuitjs':'Circuit Simulator','jsketcher':'jSketcher','electronics-design':'Electronics Design','digital-logic':'Digital Logic','embroidery-studio':'Embroidery Studio','stitch-converter':'Stitch Converter',replicad:'Replicad','kiri-moto':'Kiri:Moto','mesh-tool':'Mesh:Tool','image-editor':'Image Editor',calculator:'Calculator',help:'Desktop help'};
     const offset=(this.nextId%5)*35;
     const width=this.workWidth(),height=this.viewport.clientHeight;

@@ -193,3 +193,12 @@ action cannot invoke this private writer.
 Run `tests/qcodex-desktop.py` in sandboxed Chromium to check manual
 owner binding, failed mounts and same-name DXF resolution. The setup
 also covers explicit selection, changed revisions and the default editor.
+
+## Cardboard desktop graphics
+
+In the four-app Cardboard edition, the workshop can draw its 3D preview
+on the CPU. VectorCraft still needs WebGL 2. The desktop checks for a
+WebGL 2 surface before launching that editor. If access is blocked, the
+dialog offers **Back to Cardboard** and **Open Files**. Neither action
+changes the project or sends it to a different editor. The browser
+checks live in `tests/cardboard/edition.py` in the WebOS parent.
