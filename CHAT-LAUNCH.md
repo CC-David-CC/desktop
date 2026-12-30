@@ -22,6 +22,14 @@ python3 tests/assistant-window.py
 node --test tests/chat-launch-feedback.test.mjs
 ```
 
+## SolidCraft draft selection
+
+A verified `new_design` can open another editor beside an unsaved part. A requested title travels only on the fresh launch ticket. A draft reference belongs to the terminal and chat that created it. It contains no writer credential. Other editors remain private in the human picker.
+
+The account bridge consumes a new authenticated `execute` request for each `document.list` and `document.activate`. An activation checks the workspace, owner, editor, file binding and revision. It transfers the active writer only when the target is ready. Cancelled calls, changes made in an unlinked draft, changing conversations and Stop invalidate those references. The window and its undo history remain with the user.
+
+Saving consumes the writer for the saved part. The Files binding can change before the call returns. A verified save retires that draft ID and keeps untouched sibling drafts available. A different path creates a new file. First saves with no path check the complete account inventory, skip existing names and still require exclusive creation.
+
 ## Browser checks on 2026-12-15
 
 Chromium rendered the Desktop guest launch controls with both Intel UHD Graphics 620 (Mesa OpenGL) and SwiftShader (software Vulkan). The sign-in form, cancellation and blocked launch feedback worked at 1366×768, 820×1180, 390×844 and 320×640. The test used an isolated browser context with the candidate Desktop script and the existing site assets.

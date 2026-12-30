@@ -2183,7 +2183,8 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     return {paused:false,notice,busy:!!operation,forecast:!!operation?.forecast,choices:placeChoices,documents:locations?.display,linked:g?{app:g.w.app,window:String(g.w.id),
       name:craftNames[g.w.app],path:g.file.path||'Untitled',link:g.link,...(g.writer?(['pdfcraft','solidcraft','photocraft','cadcraft','opencadstudio','guitarcraft'].includes(g.w.app)?{sharedView:true}:{separateCursor:true}):{})}:null};
   }
-  function end(message){
+  function end(message,keepOtherDrafts=false){
+    if(!keepOtherDrafts)designHandles=new WeakMap();
     dismissPlaces();
     dismissDocuments();
     documentEpoch++;
@@ -2203,7 +2204,13 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   }
   function check(){
     if(locations&&!home(locations.workspace))dismissDocuments();
-    if(grant&&!grant.valid())end('The linked document or window changed.');
+    if(grant&&!grant.valid()){
+      // Files can rotate the project binding before the writer call returns.
+      // Retire that grant immediately. A confirmed Save leaves the other
+      // drafts eligible for a fresh, separately authorized selection.
+      if(confirmedDesignSaves.has(grant))end('Part saved. Reopen it to continue editing.',true);
+      else end('The linked document or window changed.');
+    }
     else if(operation&&!operation.inScope())operation.abort();
     else notify();
   }
@@ -2236,7 +2243,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     end('Editor disconnected. Bash and Files are still connected.');
   }
   function model(id,nextTurn,pick){
-    if(id!==thread){dismissPlaces();dismissDocuments();}
+    if(id!==thread){designHandles=new WeakMap();dismissPlaces();dismissDocuments();}
     if(turn!==nextTurn||id!==thread){
       documentEpoch++;
       recording=photo=undefined;
@@ -2502,6 +2509,13 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   // for that exact copy. Neither Files, a shell command nor supplied JSON
   // can manufacture one of these in-memory proofs.
   const pdfCopies=new WeakMap(),pdfTransitions=new WeakMap();
+  // A new design can follow the writer that created or inspected the previous
+  // one. The token is local to this call. It cannot select an existing window.
+  const draftMoves=new WeakMap(),designTitles=new WeakMap();
+  // Each conversation can refer only to its own verified, still-unsaved
+  // designs. Never expose an editor key, window ID or writer credential.
+  const confirmedDesignSaves=new WeakSet();
+  let designHandles=new WeakMap();
   async function openDocument(raw,cancel,pick,listedWindow,explicitPath,editor,copy){
     const workspace=source.workspace,conversation=thread,epoch=documentEpoch;
     if(copy&&(!pdfTransitions.has(copy)||raw!==copy.path||raw!==explicitPath||editor!=='pdfcraft'||
@@ -2630,13 +2644,15 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   const failedWordcraft=new WeakSet();
   const wordcraftFailure='WordCraft could not finish opening. Check its window before connecting from Apps.';
   const extension={docx:'wordcraft',xlsx:'gridcraft',pptx:'deckcraft',pdf:'pdfcraft',sc:'solidcraft',pcraft:'photocraft',dxf:'cadcraft',gp:'guitarcraft',gp3:'guitarcraft',gp4:'guitarcraft',gp5:'guitarcraft',gpx:'guitarcraft',musicxml:'guitarcraft',mxl:'guitarcraft'};
-  function open(query,cancel,proof,metric){
+  function open(query,cancel,proof,metric,move){
+    const draft=draftMoves.get(move);
+    if(move&&(!draft||query!=='solidcraft'||proof||!draft.current()))stale();
     if(!proof&&usingModel&&documents&&query.startsWith('/workspace/'))return openDocument(query,cancel);
     const workspace=source.workspace;
     let wordTarget;
-    const inPlace=()=>home(workspace)&&(!proof||proof.active())&&(!wordTarget||wordTarget());
+    const inPlace=()=>home(workspace)&&(!draft||draft.current())&&(!proof||proof.active())&&(!wordTarget||wordTarget());
     return exclusive(cancel,async(signal,guard,followMount)=>{
-      if(grant&&!pdfTransitions.get(proof)?.current())throw Error('Already linked to window '+grant.w.id+'. Check webos windows. Only the user can close that link with ×.');
+      if(grant&&!draft?.current()&&!pdfTransitions.get(proof)?.current())throw Error('Already linked to window '+grant.w.id+'. Check webos windows. Only the user can close that link with ×.');
       let app,path,file,existing;
       const menu=apps();
       if(query.startsWith('/workspace/')){
@@ -2695,7 +2711,9 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       highlight(null);
       const drawing=(app==='cadcraft'||app==='opencadstudio')&&!path&&typeof metric==='boolean';
       const photo=app==='photocraft'&&!path&&metric!==undefined;
-      const ticket=writerApp(app)?Object.freeze(drawing?{metric}:photo?{photoSettings:metric}:{}):undefined;
+      const namedDesign=app==='solidcraft'&&!path&&typeof metric==='string';
+      const ticket=writerApp(app)?Object.freeze(drawing?{metric}:photo?{photoSettings:metric}:
+        namedDesign?{designName:metric}:{}):undefined;
       if(ticket)editorCompanions.set(ticket,{app,desktop,source,valid:()=>!signal.aborted&&inPlace()});
       let w;
       try{
@@ -2703,6 +2721,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
           desktop.launch(app,undefined,undefined,source,ticket));
       }finally{if(ticket)editorCompanions.delete(ticket);}
       if(!w||w.app!==app||!desktop.windows.includes(w))stale();
+      if(namedDesign&&w.solidcraftNewSettings!==JSON.stringify({name:metric}))stale();
       if(photo&&w.photocraftNewSettings!==metric)stale();
       if(drawing&&w[app+'NewSettings']!==JSON.stringify({metric}))stale();
       if(!editable(app))return {app,window:String(w.id),status:'Launched',editor:false};
@@ -2812,7 +2831,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     const shared=together(chosen,workspace);
     return exclusive(cancel,async(signal,guard)=>{
       if(grant?.valid()&&String(grant.w.id)===number&&(!entry||entry.file===grant.file))return state().linked;
-      const transfer=pdfTransitions.get(entry);
+      const draft=draftMoves.get(entry),transfer=draft||pdfTransitions.get(entry);
       if(transfer&&(!transfer.current()||!confirm||!shared||!human))stale();
       if(grant&&!transfer)throw Error('An editor is already connected. Check webos windows.');
       const target=candidate(desktop.windows.find(w=>String(w.id)===number));
@@ -2881,9 +2900,11 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       // capture and final revision check. Only change the active writer.
       // Neither the original window nor its draft or undo history is closed.
       const previous=transfer?.source;
-      if(transfer&&(!transfer.current()||w.app!=='pdfcraft'||w===previous.w||
-         transfer.path!=='/workspace/'+file.path||w.launchContext?.sha256!==transfer.sha256||
-         w.launchContext?.acceptedRevision!==transfer.acceptedRevision))stale();
+      if(transfer&&(!transfer.current()||w===previous.w))stale();
+      if(draft){
+        if(w.app!=='solidcraft'||w!==draft.newWindow||file.path!=null||w.launchContext?.path)stale();
+      }else if(transfer&&(w.app!=='pdfcraft'||transfer.path!=='/workspace/'+file.path||
+         w.launchContext?.sha256!==transfer.sha256||w.launchContext?.acceptedRevision!==transfer.acceptedRevision))stale();
       grant=g;
       craftSessions.set(source,g);
       craftOwners.set(w,g);
@@ -2901,7 +2922,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
             grant=previous;
             craftSessions.set(source,previous);
             controller.abort();
-            if(!previous.valid())end('Check the original PDF before reconnecting.');
+            if(!previous.valid())end(draft?'Check the original design before reconnecting.':'Check the original PDF before reconnecting.');
             notifyCraftWindows();
           }else if(grant===g)end(craftNames[w.app]+' is busy. Check the document and try connecting again.');
           throw error;
@@ -3105,7 +3126,95 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     return createBlank('photocraft','doc_new',cancel,request,JSON.stringify({width,height,name,background}));
   }
   const newGuitarcraft=(cancel,request)=>createBlank('guitarcraft','new_score',cancel,request);
-  const newSolidcraft=(cancel,request)=>createBlank('solidcraft','new_design',cancel,request);
+  function transferDesign(previous,cancel,workspace,epoch){
+    const g=grant;
+    if(!g?.valid()||!g.writer||g.w.app!=='solidcraft'||g.link!==previous||
+       !g.stamp||g.busy||!together(g.w,workspace))stale();
+    const {stamp,binding,file}=g,savedThread=thread;
+    const unchanged=()=>!cancel.aborted&&!g.busy&&!g.signal.aborted&&craftOwners.get(g.w)===g&&
+      epoch===documentEpoch&&thread===savedThread&&home(workspace)&&together(g.w,workspace)&&
+      candidate(g.w)?.editor===g.editor&&g.editor.resource()===file&&g.w.launchContext===binding&&
+      g.link===previous&&g.editor.stamp()===stamp;
+    return {source:g,unchanged,current:()=>g.valid()&&unchanged()};
+  }
+  function suspendDesign(g){
+    const handle=designHandles.get(g.w);
+    if(handle&&handle.thread===thread&&handle.editor===g.editor&&handle.file===g.file&&
+       handle.binding===g.w.launchContext&&g.file.path==null)handle.stamp=g.stamp;
+  }
+  // A handle is a label, never a grant. Require another authenticated execute
+  // and the same owner, workspace, conversation, binding, editor and revision.
+  async function solidcraftDocuments(previous,command,documentId,cancel,request){
+    takeWriterRequest(request,'solidcraft','execute',cancel);
+    const workspace=source.workspace,epoch=documentEpoch,conversation=thread;
+    const scope=()=>!cancel.aborted&&thread===conversation&&epoch===documentEpoch&&home(workspace)&&
+      !locations&&!placeChoices&&!selectionOnly&&(!limit||requestedTarget(cancel).ordinary);
+    if(operation||!scope()||!['document.list','document.activate'].includes(command))stale();
+    if((grant?.link??null)!==previous||grant&&(!grant.valid()||!grant.writer||grant.busy||
+       grant.w.app!=='solidcraft'||!grant.stamp||grant.editor.stamp()!==grant.stamp))stale();
+    const documents=[];
+    let target,entry,active=null;
+    for(const w of desktop.windows){
+      const h=designHandles.get(w);
+      if(!h)continue;
+      const selected=w===grant?.w;
+      if(w.app!=='solidcraft'||w.closePending||h.workspace!==workspace||h.thread!==conversation||
+         !together(w,workspace)||h.binding!==w.launchContext||h.file.path!=null||
+         candidate(w)?.editor!==h.editor||h.editor.resource()!==h.file||
+         (!selected&&(craftOwners.has(w)||!h.stamp||h.stamp!==h.editor.stamp()))){
+        designHandles.delete(w);
+        continue;
+      }
+      if(selected)active=h.id;
+      documents.push({document_id:h.id,name:h.name,path:null});
+      if(documentId===h.id){
+        target=w;
+        entry={workspace,editor:h.editor,binding:h.binding,file:h.file,stamp:h.stamp};
+      }
+    }
+    // A reopened saved file may be active while an earlier draft is still
+    // waiting. Verify that writer too. It is never a draft destination.
+    if(grant&&!active&&(!grant.file.path||grant.binding!==grant.w.launchContext||
+       grant.binding?.path!==grant.file.path||grant.w.closePending||!together(grant.w,workspace)))stale();
+    if(!scope())stale();
+    if(command==='document.list'){
+      if(documentId!==undefined)stale();
+      return {documents,active_document_id:active};
+    }
+    if(!target)stale();
+    if(target!==grant?.w){
+      const draft=grant&&transferDesign(previous,cancel,workspace,epoch);
+      if(draft){
+        draft.newWindow=target;
+        draftMoves.set(entry,draft);
+      }
+      const check=guard=>{
+        guard();
+        if(!scope()||target.closePending||!together(target,workspace)||entry.file.path!=null||
+           designHandles.get(target)?.id!==documentId||draft&&!draft.current())stale();
+      };
+      try{await share(String(target.id),cancel,true,entry,check);}
+      finally{if(draft)draftMoves.delete(entry);}
+      if(!scope()||!grant?.valid()||!grant.writer||grant.w!==target||grant.stamp!==entry.stamp||
+         grant.editor.stamp()!==entry.stamp||entry.binding!==target.launchContext)stale();
+      if(draft)suspendDesign(draft.source);
+    }
+    return {document_id:documentId,active_document_id:documentId,window:String(target.id),link:grant.link};
+  }
+  function newSolidcraft(cancel,request,name){
+    return beginSolidcraft(cancel,request,name);
+  }
+  function newSolidcraftTab(previous,cancel,request,name){
+    if(typeof previous!=='string'||!previous)stale();
+    return beginSolidcraft(cancel,request,name,previous);
+  }
+  async function beginSolidcraft(cancel,request,name,previous){
+    if(name!==undefined&&!(typeof name === 'string' && name.length > 0 && name === name.trim() &&
+        name !== '.' && name !== '..' && new TextEncoder().encode(name).length <= 240 &&
+        !/[\\/:\p{Cc}\p{Cs}\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ufeff]/u.test(name)))stale();
+    const reply=await createBlank('solidcraft','new_design',cancel,request,name,previous);
+    return name===undefined?reply:{...reply,designName:name};
+  }
   const newDeckcraft=(cancel,request)=>createBlank('deckcraft','new_presentation',cancel,request);
   const newGridcraft=(cancel,request)=>createBlank('gridcraft','new_workbook',cancel,request);
   const newOpencadstudio=(metric,cancel,request)=>{
@@ -3116,9 +3225,9 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     if(typeof metric!=='boolean')stale();
     return createBlank('cadcraft','new_drawing',cancel,request,metric);
   };
-  async function createBlank(app,tool,cancel,request,metric){
+  async function createBlank(app,tool,cancel,request,metric,previous){
     takeWriterRequest(request,app,tool,cancel);
-    if(operation||grant)stale();
+    if(operation||(!previous&&grant))stale();
     // A typed location, a stale answer or an unverified cold resume cannot
     // authorize a blank window in place of a pending file selection.
     if(limit&&!requestedTarget(cancel).ordinary)documentError();
@@ -3128,7 +3237,16 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     // automatically or restrict the human launcher.
     if(app==='wordcraft'&&desktop.windows.some(w=>failedWordcraft.has(w)&&here(w,workspace)&&
        w.app===app&&!w.launchContext&&!candidate(w)?.editor.stamp()))throw Error(wordcraftFailure);
-    const result=await open(app,cancel,undefined,metric);
+    let draft,move;
+    if(previous){
+      if(app!=='solidcraft')stale();
+      draft=transferDesign(previous,cancel,workspace,epoch);
+      move=Object.freeze({});
+      draftMoves.set(move,draft);
+    }
+    let result;
+    try{result=await open(app,cancel,undefined,metric,move);}
+    finally{if(move)draftMoves.delete(move);}
     const target=desktop.windows.find(w=>String(w.id)===result.window);
     if(app==='wordcraft'&&failedWordcraft.has(target))throw Error(wordcraftFailure);
     const entry=target&&listed.get(target);
@@ -3139,9 +3257,25 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
          !entry||entry.file.path!=null||!entry.editor.mcp)stale();
     };
     check(()=>{});
-    const linked=await share(result.window,cancel,true,entry,check);
+    if(draft){
+      if(!draft.current())stale();
+      draft.newWindow=target;
+      draftMoves.set(entry,draft);
+    }
+    let linked;
+    try{linked=await share(result.window,cancel,true,entry,check);}
+    finally{if(draft)draftMoves.delete(entry);}
     if(!(['solidcraft','photocraft','cadcraft','opencadstudio','guitarcraft'].includes(app)?linked?.sharedView:linked?.separateCursor)||linked.app!==app||linked.window!==result.window)stale();
-    return {app,window:linked.window,linked:true,status:result.status};
+    const receipt={app,window:linked.window,linked:true,status:result.status};
+    if(app==='solidcraft'){
+      const name=metric??'Untitled';
+      designTitles.set(target,name);
+      if(draft)suspendDesign(draft.source);
+      const id='draft_'+crypto.randomUUID().replaceAll('-','');
+      designHandles.set(target,{id,name,thread,workspace,editor:entry.editor,file:entry.file,binding:entry.binding});
+      receipt.documentId=id;
+    }
+    return receipt;
   }
   const wordcraft=(...args)=>writerCommand('wordcraft',...args);
   const guitarcraft=(...args)=>writerCommand('guitarcraft',...args);
@@ -3189,6 +3323,27 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       pdfTransitions.delete(copy);
     }
   }
+  async function firstDesignPath(w,check){
+    check();
+    const context=await host.storage.accountFileContext();
+    check();
+    if(context.owner!==owner||!context.valid()||context.files.temporary)stale();
+    const listing=await context.files.inventory();
+    check();
+    if(!context.valid()||listing?.complete!==true||!Array.isArray(listing.entries)||
+       !listing.entries.every(entry=>typeof entry?.path==='string'))stale();
+    // A title is never a path. Reserve the actual name with a create-only
+    // Files write, so a newly occupied destination cannot be overwritten.
+    let stem=(designTitles.get(w)||'Untitled').replace(/[<>:"/\\|?*\p{C}]/gu,' ')
+      .replace(/\s+/gu,' ').replace(/^[ .]+|[ .]+$/gu,'').replace(/\.sc$/iu,'').replace(/[ .]+$/u,'');
+    while(new TextEncoder().encode(stem).length>220)stem=Array.from(stem).slice(0,-1).join('');
+    stem=stem.replace(/[ .]+$/u,'')||'Untitled';
+    if(/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)/i.test(stem))stem='_'+stem;
+    const occupied=new Set(listing.entries.map(row=>row.path));
+    let path=stem+'.sc';
+    for(let index=2;occupied.has(path);index++)path=stem+' '+index+'.sc';
+    return path;
+  }
   function runWriter(g,linkId,id,args,cancel){
     return exclusive(cancel,async(signal,guard)=>{
       const registry=window.codiDesktopCommands,windowId=String(g.w.id);
@@ -3215,6 +3370,10 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
               typeof params.arguments?.output==='string'&&/\.gp$/i.test(params.arguments.output);
             if(!mcp||completed||(!writesScore&&(!writerSaves[g.w.app]||params.name!==writerSaves[g.w.app])))stale();
             check();
+            if(g.w.app==='solidcraft'){
+              designHandles.delete(g.w);
+              confirmedDesignSaves.add(g);
+            }
             completed=saved=true;
           }};
         const encoded=JSON.stringify(params);
@@ -3239,6 +3398,12 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
         }finally{approvedReviews.delete(request);}
       }
       current();
+      let generatedPath;
+      if(id==='solidcraft-mcp'&&args.name==='save'&&!g.file.path&&Object.keys(args.arguments).length===0){
+        generatedPath=await firstDesignPath(g.w,current);
+        current();
+        args={...args,arguments:{path:generatedPath}};
+      }
       if(!g.begin(id,args))stale();
       let result;
       try{
@@ -3258,11 +3423,15 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
           return {status:'closed',isError:false,content:[{type:'text',text:JSON.stringify({closed:true,path:'/workspace/'+path})}]};
         }
         if(id===g.w.app+'-mcp'&&result.status==='saved'){
+          if(generatedPath){
+            if(result.savedPath!==generatedPath)stale();
+            result.generatedPath=generatedPath;
+          }
           if(g.valid()){
             // Each confirmed part or drawing save consumes the writer.
             if(g.w.app==='guitarcraft')end('Score saved. Reopen it to continue editing.');
             else if(g.w.app==='photocraft')end('Image saved. Reopen it to continue editing.');
-            else if(g.w.app==='solidcraft')end('Part saved. Reopen it to continue editing.');
+            else if(g.w.app==='solidcraft')end('Part saved. Reopen it to continue editing.',true);
             else if(g.w.app==='cadcraft'||g.w.app==='opencadstudio')end('Drawing saved. Reopen it to continue editing.');
             else g.done(id,args);
           }
@@ -3594,7 +3763,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     ...(hasEditor('gridcraft')?{newGridcraft,gridcraft}:{}),
     ...(hasEditor('deckcraft')?{newDeckcraft,deckcraft}:{}),
     ...(hasEditor('pdfcraft')?{pdfcraft}:{}),
-    ...(hasEditor('solidcraft')?{newSolidcraft,solidcraft}:{}),
+    ...(hasEditor('solidcraft')?{newSolidcraft,newSolidcraftTab,solidcraftDocuments,solidcraft}:{}),
     ...(hasEditor('photocraft')?{newPhotocraft,photocraft}:{}),
     ...(hasEditor('cadcraft')?{newCadcraft,cadcraft}:{}),
     ...(hasEditor('opencadstudio')?{newOpencadstudio,opencadstudio}:{}),

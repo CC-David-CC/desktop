@@ -1612,6 +1612,10 @@ class Desktop {
     // Bind the signed-in companion while the editor loads. Its native adapter
     // still has to register this owner before the editor can be linked.
     if(companion)w.ownerSub=beside.ownerSub;
+    if(companion&&app==='solidcraft'&&typeof source.designName==='string'){
+      w.solidcraftNewSettings=JSON.stringify({name:source.designName});
+      w.title=source.designName+' — '+accountDocumentNames.solidcraft;
+    }
     if(companion&&app==='photocraft'&&typeof source.photoSettings==='string')
       w.photocraftNewSettings=source.photoSettings;
     if(companion&&app==='cadcraft'&&typeof source.metric==='boolean')

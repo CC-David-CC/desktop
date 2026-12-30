@@ -1297,12 +1297,18 @@ with sync_playwright() as pw:
         scoped.model('solid','first',{limit:{check:()=>({ordinary:true})}});
         desktop.launch=()=>second.w;
         await rejected(fresh);
-        desktop.launch=app=>{
-          check(app==='solidcraft'&&!part);
+        const title='桜 — Harbor 7';
+        desktop.launch=forbidden;
+        for(const name of ['',null,'..','bad/path','bad:name','bad\u200e','🌊'.repeat(61)])
+          await rejected(()=>scoped.newSolidcraft(signal,request('new_design'),name));
+        desktop.launch=(app,_title,_file,beside,ticket)=>{
+          check(app==='solidcraft'&&!part&&ticket.designName===title&&Object.isFrozen(ticket));
           part=editor(91,null,app,owner,true);
+          part.w.solidcraftNewSettings=JSON.stringify({name:ticket.designName});
           return part.w;
         };
-        const create=request('new_design'),opened=await fresh(create);
+        const create=request('new_design'),opened=await scoped.newSolidcraft(signal,create,title);
+        check(opened.designName===title&&!opened.path);
         desktop.launch=forbidden;
         check(opened.linked&&opened.app==='solidcraft'&&opened.status==='Ready'&&opened.window==='91');
         const linked=scoped.state().linked,first=current();
@@ -1408,6 +1414,118 @@ with sync_playwright() as pw:
       }
     }""")
     print('PASS SolidCraft exact private writer, input focus, stale design, cancellation and retirement after each save')
+    js("""async()=>{
+      const lifetime=new AbortController(),launch=desktop.launch,windows=desktop.windows.slice();
+      const items=[],title='桜 — Harbor 7',used=[title+'.sc',title+' 2.sc'];
+      let inventory={complete:true,entries:used.map(path=>({path,directory:false}))};
+      const scope={...host,storage:{...host.storage,accountFileContext:async()=>({owner,valid:()=>true,
+        files:{inventory:async()=>inventory}})}};
+      const app=qcodexDesktop(scope,currentSession,{signal:lifetime.signal,notify(){}});
+      const linked=()=>app.state().linked?.link;
+      const request=name=>Object.freeze({tool:'mcp__solidcraft__'+name,operation:'op_'+crypto.randomUUID().replaceAll('-','')});
+      const invoke=(name,args={})=>app.solidcraft(linked(),name,args,signal,request(name));
+      const move=(id,token=request('new_design'))=>app.newSolidcraftTab(id,signal,token,title);
+      applicationIds.SolidCraft='solidcraft';
+      desktopMenu.push({name:'SolidCraft'});
+      switchTo(0,1);
+      try{
+        app.model('solid','tabs',{limit:{check:()=>({ordinary:true})}});
+        desktop.launch=(app,_title,_file,beside,ticket)=>{
+          check(app==='solidcraft'&&ticket.designName===title&&Object.isFrozen(ticket));
+          const item=editor(800+items.length,null,app,owner,true);
+          items.push(item);
+          item.w.solidcraftNewSettings=JSON.stringify({name:ticket.designName});
+          return item.w;
+        };
+        const opened=await app.newSolidcraft(signal,request('new_design'),title);
+        const list=(token=request('execute'))=>app.solidcraftDocuments(linked()??null,'document.list',undefined,signal,token);
+        const select=(id,token=request('execute'),cancel=signal)=>app.solidcraftDocuments(linked()??null,'document.activate',id,cancel,token);
+        check(/^draft_[0-9a-f]{32}$/.test(opened.documentId));
+        const first=linked();
+        await invoke('execute',{command:'solid.extrude',params:{distance:8}});
+        check(items[0].distance===8&&items[0].saved.length===0);
+        await rejected(()=>move(first+'x'));
+        check(linked()===first&&items.length===1);
+        const refused=request('new_design');
+        items[0].version++;
+        await rejected(()=>move(first,refused));
+        check(linked()===first&&items.length===1);
+        await invoke('inspect_design');
+        await rejected(()=>move(first,refused));
+        const transfer=request('new_design');
+        const created=await move(first,transfer);
+        const second=linked();
+        check(created.linked&&second&&first!==second&&items.length===2&&created.window==='801');
+        check(!craftOwners.has(items[0].w)&&craftOwners.has(items[1].w)&&desktop.windows.includes(items[0].w));
+        await rejected(()=>move(second,transfer));
+        await rejected(()=>app.solidcraft(first,'save',{},signal,request('save')));
+        check(items[0].saved.length===0&&items[1].saved.length===0);
+        await invoke('execute',{command:'solid.extrude',params:{distance:10}});
+        inventory.complete=false;
+        await rejected(()=>invoke('save'));
+        check(linked()===second&&items[1].saved.length===0);
+        inventory.complete=true;
+        const reply=await invoke('save');
+        check(reply.generatedPath===title+' 3.sc'&&reply.savedPath===reply.generatedPath&&!linked());
+        check(items[1].saved[0].distance===10&&items[0].distance===8&&items[0].saved.length===0);
+        const token=request('execute'),afterSave=await list(token);
+        check(afterSave.documents.length===1&&afterSave.active_document_id===null&&
+          afterSave.documents[0].document_id===opened.documentId&&afterSave.documents[0].name===title);
+        await rejected(()=>list(token));
+        await rejected(()=>select(created.documentId));
+        await rejected(()=>select(opened.documentId,request('save')));
+        await rejected(()=>select(opened.documentId,request('execute'),AbortSignal.abort()));
+        check(!linked());
+        // Verifying the newly saved file must not strand the earlier draft.
+        items[1].w.launchContext={path:reply.savedPath};
+        await app.directory(true).find(x=>x.window==='801').use(signal);
+        check(JSON.parse((await invoke('inspect_design')).content[0].text).distance===10);
+        const reopened=await list();
+        check(reopened.active_document_id===null&&reopened.documents.length===1);
+        check(reopened.documents[0].document_id===opened.documentId);
+        await select(opened.documentId);
+        check(linked()&&linked()!==first&&JSON.parse((await invoke('inspect_design')).content[0].text).distance===8);
+        const save=await invoke('save',{path:'Small.sc'});
+        check(!save.generatedPath&&save.savedPath==='Small.sc'&&items[0].saved[0].distance===8);
+        check((await list()).documents.length===0);
+        for(const change of ['input','move','replace','owner','binding','stop','thread']){
+          app.model('solid','trial-'+change,{limit:{check:()=>({ordinary:true})}});
+          const a=await app.newSolidcraft(signal,request('new_design'),title),item=items.at(-1);
+          const b=await move(linked());
+          const both=await list();
+          check(both.documents.length===2&&both.active_document_id===b.documentId);
+          check(both.documents.every(d=>d.path===null&&d.name===title&&Object.keys(d).length===3));
+          const previous=linked();
+          await select(a.documentId);
+          check(linked()!==previous&&(await list()).active_document_id===a.documentId);
+          await rejected(()=>app.solidcraft(previous,'save',{},signal,request('save')));
+          await select(b.documentId);
+          const current=linked();
+          if(change==='input')item.version++;
+          if(change==='move')item.w.workspace=1;
+          if(change==='replace')item.file={path:null};
+          if(change==='owner')item.w.ownerSub='elsewhere';
+          if(change==='binding')item.w.launchContext={};
+          if(change==='stop')app.stop();
+          if(change==='thread')app.model('other','resumed');
+          await rejected(()=>select(a.documentId));
+          const revoked=change==='stop'||change==='thread';
+          const remaining=await list();
+          check(remaining.documents.length===(revoked?0:1)&&!remaining.documents.some(d=>d.document_id===a.documentId),change);
+          check(revoked?!linked():linked()===current,change);
+          check(!item.saved.length&&!craftOwners.has(item.w),change);
+          item.w.workspace=0;item.w.ownerSub=owner;
+          app.stop();
+        }
+      }finally{
+        app.stop();lifetime.abort();desktop.launch=launch;
+        desktopMenu.pop();delete applicationIds.SolidCraft;
+        for(const item of items){item.dispose();item.node.remove();}
+        desktop.windows=windows;
+        switchTo(0,1);
+      }
+    }""")
+    print('PASS SolidCraft preserves named drafts, one-use transfers, undo ownership and collision-free first saves')
     js("""async()=>{
       const lifetime=new AbortController(),launch=desktop.launch,windows=desktop.windows.slice();
       const manual={app:'opencadstudio'};
