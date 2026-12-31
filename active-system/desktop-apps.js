@@ -1972,7 +1972,8 @@ function claimEditorCompanion(ticket,desktop,source,app){
   const proof=editorCompanions.get(ticket);
   if(!proof)return false;
   editorCompanions.delete(ticket);
-  return proof.app===app&&proof.desktop===desktop&&proof.source===source&&proof.valid();
+  proof.claimed=proof.app===app&&proof.desktop===desktop&&proof.source===source&&proof.valid();
+  return proof.claimed;
 }
 
 // A forecast can change the displayed city. Only a named place and the public
@@ -2747,14 +2748,28 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       const namedDesign=app==='solidcraft'&&!path&&typeof metric==='string';
       const ticket=writerApp(app)?Object.freeze(drawing?{metric}:photo?{photoSettings:metric}:
         namedDesign?{designName:metric}:{}):undefined;
-      if(ticket)editorCompanions.set(ticket,{app,desktop,source,valid:()=>!signal.aborted&&inPlace()});
+      const companionProof=ticket&&{app,desktop,source,valid:()=>!signal.aborted&&inPlace()};
+      if(ticket)editorCompanions.set(ticket,companionProof);
+      const beforeLaunch=namedDesign?new Set(desktop.windows.map(w=>w.id)):null;
+      const caption=namedDesign?metric+' — '+label:undefined;
       let w;
       try{
         w=existing||(path?desktop.openAccountFile(app,file,{matchAppOnly:true,beside:source,source:ticket}):
-          desktop.launch(app,undefined,undefined,source,ticket));
+          desktop.launch(app,caption,undefined,source,ticket));
       }finally{if(ticket)editorCompanions.delete(ticket);}
       if(!w||w.app!==app||!desktop.windows.includes(w))stale();
-      if(namedDesign&&w.solidcraftNewSettings!==JSON.stringify({name:metric}))stale();
+      if(namedDesign){
+        if(!companionProof?.claimed||!companionProof.valid()||beforeLaunch.has(w.id)||!here(w,workspace)||w.launchContext)stale();
+        const settings=JSON.stringify({name:metric});
+        // A separately deployed shell may already claim the companion
+        // and set its title, but leave SolidCraft settings to this launcher.
+        // Finish the same synchronous launch before the editor loads.
+        if(!Object.hasOwn(w,'solidcraftNewSettings')){
+          if(w.title!==caption||craftEditors.has(w))stale();
+          w.solidcraftNewSettings=settings;
+        }
+        if(w.solidcraftNewSettings!==settings)stale();
+      }
       if(photo&&w.photocraftNewSettings!==metric)stale();
       if(drawing&&w[app+'NewSettings']!==JSON.stringify({metric}))stale();
       if(!editable(app))return {app,window:String(w.id),status:'Launched',editor:false};

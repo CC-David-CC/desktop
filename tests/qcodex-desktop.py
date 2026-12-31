@@ -1303,6 +1303,7 @@ with sync_playwright() as pw:
           await rejected(()=>scoped.newSolidcraft(signal,request('new_design'),name));
         desktop.launch=(app,_title,_file,beside,ticket)=>{
           check(app==='solidcraft'&&!part&&ticket.designName===title&&Object.isFrozen(ticket));
+          check(claimEditorCompanion(ticket,desktop,beside,app));
           part=editor(91,null,app,owner,true);
           part.w.solidcraftNewSettings=JSON.stringify({name:ticket.designName});
           return part.w;
@@ -1430,14 +1431,47 @@ with sync_playwright() as pw:
       switchTo(0,1);
       try{
         app.model('solid','tabs',{limit:{check:()=>({ordinary:true})}});
-        desktop.launch=(app,_title,_file,beside,ticket)=>{
+        // Some active shells claim a companion and pass on its title but
+        // don't yet know about SolidCraft settings. Mount on the next turn.
+        const caption=title+' — SolidCraft';
+        const start=()=>app.newSolidcraft(signal,request('new_design'),title);
+        for(const reason of ['unclaimed','wrong owner','already open','already mounted','loading a file','wrong title','wrong settings','wrong target']){
+          const old={id:799,app:'solidcraft',workspace:0,ownerSub:owner,title:caption};
+          if(reason==='already open')desktop.windows.push(old);
+          desktop.launch=(name,shown,file,source,ticket)=>{
+            if(reason!=='unclaimed')check(claimEditorCompanion(ticket,desktop,source,name));
+            if(reason==='already mounted')craftEditors.set(old,{});
+            if(reason==='wrong owner')old.ownerSub='other';
+            if(reason==='loading a file')old.launchContext={path:'Documents/Other.sc'};
+            if(reason==='wrong title')old.title='Other';
+            if(reason==='wrong settings')old.solidcraftNewSettings='{}';
+            if(reason==='wrong target'){
+              old.ownerSub='other';
+              old.solidcraftNewSettings=JSON.stringify({name:title});
+            }
+            if(!desktop.windows.includes(old))desktop.windows.push(old);
+            return old;
+          };
+          await rejected(start);
+          craftEditors.delete(old);
+          check(old.solidcraftNewSettings===(reason==='wrong settings'?'{}':
+            reason==='wrong target'?JSON.stringify({name:title}):undefined));
+          desktop.windows=desktop.windows.filter(w=>w!==old);
+        }
+        desktop.launch=(app,shown,_file,beside,ticket)=>{
           check(app==='solidcraft'&&ticket.designName===title&&Object.isFrozen(ticket));
+          check(claimEditorCompanion(ticket,desktop,beside,app));
+          check(!claimEditorCompanion(ticket,desktop,beside,app));
           const item=editor(800+items.length,null,app,owner,true);
           items.push(item);
-          item.w.solidcraftNewSettings=JSON.stringify({name:ticket.designName});
+          item.w.title=shown;
+          const bridge=craftEditors.get(item.w);
+          craftEditors.delete(item.w);
+          queueMicrotask(()=>craftEditors.set(item.w,bridge));
           return item.w;
         };
-        const opened=await app.newSolidcraft(signal,request('new_design'),title);
+        const opened=await start();
+        check(items[0].w.title===caption&&items[0].w.solidcraftNewSettings===JSON.stringify({name:title}));
         const list=(token=request('execute'))=>app.solidcraftDocuments(linked()??null,'document.list',undefined,signal,token);
         const select=(id,token=request('execute'),cancel=signal)=>app.solidcraftDocuments(linked()??null,'document.activate',id,cancel,token);
         check(/^draft_[0-9a-f]{32}$/.test(opened.documentId));
