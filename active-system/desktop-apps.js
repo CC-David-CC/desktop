@@ -2184,7 +2184,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       name:craftNames[g.w.app],path:g.file.path||'Untitled',link:g.link,...(g.writer?(['pdfcraft','solidcraft','photocraft','cadcraft','opencadstudio','guitarcraft'].includes(g.w.app)?{sharedView:true}:{separateCursor:true}):{})}:null};
   }
   function end(message,keepOtherDrafts=false){
-    if(!keepOtherDrafts)designHandles=new WeakMap();
+    if(!keepOtherDrafts){designHandles=new WeakMap();savedDesigns=new Map();}
     dismissPlaces();
     dismissDocuments();
     documentEpoch++;
@@ -2243,7 +2243,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     end('Editor disconnected. Bash and Files are still connected.');
   }
   function model(id,nextTurn,pick){
-    if(id!==thread){designHandles=new WeakMap();dismissPlaces();dismissDocuments();}
+    if(id!==thread){designHandles=new WeakMap();savedDesigns=new Map();dismissPlaces();dismissDocuments();}
     if(turn!==nextTurn||id!==thread){
       documentEpoch++;
       recording=photo=undefined;
@@ -2515,10 +2515,40 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
   // Each conversation can refer only to its own verified, still-unsaved
   // designs. Never expose an editor key, window ID or writer credential.
   const confirmedDesignSaves=new WeakSet();
-  let designHandles=new WeakMap();
+  let designHandles=new WeakMap(),savedDesigns=new Map();
+  // Only remember exact file versions seen in this conversation. A path
+  // identifies a file, never a window. If it is still open, its editor,
+  // binding and contents must still match the recorded snapshot.
+  const designViews=new WeakMap(),savedMoves=new WeakMap();
+  function recordDesign(w,path){
+    const binding=w?.launchContext;
+    if(!thread||!usingModel||w?.app!=='solidcraft'||w.closePending||!path||
+       binding?.storage!=='account'||binding.owner!==owner||binding.path!==path||
+       !/^[a-f0-9]{64}$/.test(binding.sha256)||typeof binding.acceptedRevision!=='string'||
+       !binding.acceptedRevision||!together(w,source.workspace))return;
+    const receipt={sha256:binding.sha256,acceptedRevision:binding.acceptedRevision,
+      thread,workspace:source.workspace};
+    if(savedDesigns.size>=256&&!savedDesigns.has(path))savedDesigns.delete(savedDesigns.keys().next().value);
+    savedDesigns.set(path,receipt);
+    // A mounting or retiring editor may have no usable stamp. That blocks
+    // reuse of its window without turning a confirmed save into an error.
+    try{
+      const target=candidate(w),stamp=target?.editor.stamp();
+      if(stamp&&target.file.path===path)
+        designViews.set(w,{receipt,binding,editor:target.editor,file:target.file,stamp});
+    }catch{designViews.delete(w);}
+  }
+  function sameDesignView(view,receipt){
+    if(!view)return true;
+    const seen=designViews.get(view.w);
+    return seen?.receipt===receipt&&!view.w.closePending&&view.editor===seen.editor&&
+      view.file===seen.file&&view.binding===seen.binding&&view.stamp===seen.stamp;
+  }
   async function openDocument(raw,cancel,pick,listedWindow,explicitPath,editor,copy){
     const workspace=source.workspace,conversation=thread,epoch=documentEpoch;
-    if(copy&&(!pdfTransitions.has(copy)||raw!==copy.path||raw!==explicitPath||editor!=='pdfcraft'||
+    const revisit=copy&&savedMoves.get(copy);
+    const transitions=revisit?savedMoves:pdfTransitions;
+    if(copy&&(!transitions.has(copy)||raw!==copy.path||raw!==explicitPath||editor!==(revisit?'solidcraft':'pdfcraft')||
        pick||listedWindow||locations||selectionOnly||!copy.current()))documentError();
     const active=()=>home(workspace)&&epoch===documentEpoch&&conversation===thread&&apps().has('files')&&
       (!copy||copy.current());
@@ -2610,7 +2640,8 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       const i=explicitPath?rows.findIndex(row=>row.path===query.path):pick?.index??0;
       if(!rows[i])documentError();
       const view=views[i];
-      if(copy&&(view||query.app!=='pdfcraft'||raw!=='/workspace/'+rows[i].path||
+      if(copy&&((revisit?!sameDesignView(view,copy.receipt):!!view)||query.app!==editor||
+          raw!=='/workspace/'+rows[i].path||
           rows[i].sha256!==copy.sha256||rows[i].acceptedRevision!==copy.acceptedRevision))documentError();
       if(listedWindow&&view?.w!==listedWindow.w)documentError();
       if(query.app==='wordcraft'&&view&&!view.stamp&&failedWordcraft.has(view.w)&&here(view.w,workspace))
@@ -2628,14 +2659,16 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
         }};
     },active);
     if(proof.answer)return proof.answer;
-    if(copy)pdfTransitions.set(proof,copy);
+    if(copy)transitions.set(proof,copy);
     const result=await open('/workspace/'+proof.file.path,cancel,proof);
     if(!proof.entry||!proof.active())documentError();
     if(copy){
-      if(result.status!=='Ready')documentError();
-      pdfTransitions.set(proof.entry,copy);
+      if(result.status!=='Ready'&&!(revisit&&proof.view&&result.status==='Already open. May include unsaved changes.'))documentError();
+      transitions.set(proof.entry,copy);
     }
     const linked=await share(result.window,cancel,true,proof.entry,proof.confirm);
+    if(linked.app==='solidcraft'&&grant?.valid()&&grant.link===linked.link)
+      recordDesign(grant.w,proof.file.path);
     if(listedWindow)return linked;
     return {app:linked.app,window:linked.window,path:'/workspace/'+linked.path,status:result.status,linked:true,
       next:'Use webos windows for the connected editor. Read the draft before editing.'};
@@ -2652,7 +2685,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     let wordTarget;
     const inPlace=()=>home(workspace)&&(!draft||draft.current())&&(!proof||proof.active())&&(!wordTarget||wordTarget());
     return exclusive(cancel,async(signal,guard,followMount)=>{
-      if(grant&&!draft?.current()&&!pdfTransitions.get(proof)?.current())throw Error('Already linked to window '+grant.w.id+'. Check webos windows. Only the user can close that link with ×.');
+      if(grant&&!draft?.current()&&!pdfTransitions.get(proof)?.current()&&!savedMoves.get(proof)?.current())throw Error('Already linked to window '+grant.w.id+'. Check webos windows. Only the user can close that link with ×.');
       let app,path,file,existing;
       const menu=apps();
       if(query.startsWith('/workspace/')){
@@ -2831,7 +2864,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     const shared=together(chosen,workspace);
     return exclusive(cancel,async(signal,guard)=>{
       if(grant?.valid()&&String(grant.w.id)===number&&(!entry||entry.file===grant.file))return state().linked;
-      const draft=draftMoves.get(entry),transfer=draft||pdfTransitions.get(entry);
+      const draft=draftMoves.get(entry),revisit=savedMoves.get(entry),transfer=draft||revisit||pdfTransitions.get(entry);
       if(transfer&&(!transfer.current()||!confirm||!shared||!human))stale();
       if(grant&&!transfer)throw Error('An editor is already connected. Check webos windows.');
       const target=candidate(desktop.windows.find(w=>String(w.id)===number));
@@ -2903,7 +2936,8 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       if(transfer&&(!transfer.current()||w===previous.w))stale();
       if(draft){
         if(w.app!=='solidcraft'||w!==draft.newWindow||file.path!=null||w.launchContext?.path)stale();
-      }else if(transfer&&(w.app!=='pdfcraft'||transfer.path!=='/workspace/'+file.path||
+      }else if(transfer&&(w.app!==(revisit?'solidcraft':'pdfcraft')||revisit&&w.closePending||
+         transfer.path!=='/workspace/'+file.path||
          w.launchContext?.sha256!==transfer.sha256||w.launchContext?.acceptedRevision!==transfer.acceptedRevision))stale();
       grant=g;
       craftSessions.set(source,g);
@@ -2922,7 +2956,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
             grant=previous;
             craftSessions.set(source,previous);
             controller.abort();
-            if(!previous.valid())end(draft?'Check the original design before reconnecting.':'Check the original PDF before reconnecting.');
+            if(!previous.valid())end(draft||revisit?'Check the original design before reconnecting.':'Check the original PDF before reconnecting.');
             notifyCraftWindows();
           }else if(grant===g)end(craftNames[w.app]+' is busy. Check the document and try connecting again.');
           throw error;
@@ -3137,6 +3171,31 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
       g.link===previous&&g.editor.stamp()===stamp;
     return {source:g,unchanged,current:()=>g.valid()&&unchanged()};
   }
+  async function reopenSolidcraft(previous,path,cancel,request){
+    takeWriterRequest(request,'solidcraft','open',cancel);
+    const workspace=source.workspace,epoch=documentEpoch;
+    const receipt=savedDesigns.get(path);
+    if(!receipt||receipt.thread!==thread||receipt.workspace!==workspace||operation||
+       locations||placeChoices||selectionOnly||limit&&!requestedTarget(cancel).ordinary)stale();
+    const move=transferDesign(previous,cancel,workspace,epoch);
+    const original=move.source;
+    if(!original.file.path||original.file.path===path||original.w.closePending||
+       original.binding?.path!==original.file.path||!move.current())stale();
+    const unchanged=()=>move.unchanged()&&!original.w.closePending&&savedDesigns.get(path)===receipt&&
+      !locations&&!placeChoices&&!selectionOnly;
+    const proof={...receipt,path:'/workspace/'+path,source:original,receipt,unchanged,
+      current:()=>original.valid()&&unchanged()};
+    savedMoves.set(proof,proof);
+    try{
+      const opened=await openDocument(proof.path,cancel,null,null,proof.path,'solidcraft',proof);
+      cancel.throwIfAborted();
+      if(!grant?.valid()||!grant.writer||grant.w.app!=='solidcraft'||grant===original||
+         opened.window!==String(grant.w.id)||opened.path!==proof.path||grant.file.path!==path||
+         grant.binding!==grant.w.launchContext||grant.binding?.sha256!==receipt.sha256||
+         grant.binding.acceptedRevision!==receipt.acceptedRevision)stale();
+      return opened;
+    }finally{savedMoves.delete(proof);}
+  }
   function suspendDesign(g){
     const handle=designHandles.get(g.w);
     if(handle&&handle.thread===thread&&handle.editor===g.editor&&handle.file===g.file&&
@@ -3345,6 +3404,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     return path;
   }
   function runWriter(g,linkId,id,args,cancel){
+    const priorDesigns=savedDesigns;
     return exclusive(cancel,async(signal,guard)=>{
       const registry=window.codiDesktopCommands,windowId=String(g.w.id);
       const current=()=>{
@@ -3423,6 +3483,9 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
           return {status:'closed',isError:false,content:[{type:'text',text:JSON.stringify({closed:true,path:'/workspace/'+path})}]};
         }
         if(id===g.w.app+'-mcp'&&result.status==='saved'){
+          if(id==='solidcraft-mcp'&&args.name==='save'&&priorDesigns===savedDesigns&&
+             !cancel.aborted&&confirmedDesignSaves.has(g)&&result.isError===false&&
+             result.savedPath===(args.arguments.path??g.file.path))recordDesign(g.w,result.savedPath);
           if(generatedPath){
             if(result.savedPath!==generatedPath)stale();
             result.generatedPath=generatedPath;
@@ -3763,7 +3826,7 @@ function qcodexDesktop(host,session,{signal,notify,documents}){
     ...(hasEditor('gridcraft')?{newGridcraft,gridcraft}:{}),
     ...(hasEditor('deckcraft')?{newDeckcraft,deckcraft}:{}),
     ...(hasEditor('pdfcraft')?{pdfcraft}:{}),
-    ...(hasEditor('solidcraft')?{newSolidcraft,newSolidcraftTab,solidcraftDocuments,solidcraft}:{}),
+    ...(hasEditor('solidcraft')?{newSolidcraft,newSolidcraftTab,solidcraftDocuments,reopenSolidcraft,solidcraft}:{}),
     ...(hasEditor('photocraft')?{newPhotocraft,photocraft}:{}),
     ...(hasEditor('cadcraft')?{newCadcraft,cadcraft}:{}),
     ...(hasEditor('opencadstudio')?{newOpencadstudio,opencadstudio}:{}),

@@ -1527,6 +1527,102 @@ with sync_playwright() as pw:
     }""")
     print('PASS SolidCraft preserves named drafts, one-use transfers, undo ownership and collision-free first saves')
     js("""async()=>{
+      const lifetime=new AbortController(),windows=desktop.windows.slice(),location=desktop.accountFileLocation;
+      const targets=['One.sc','Two.sc'].map((path,i)=>editor(980+i,path,'solidcraft',owner,true));
+      const [a,b]=targets;
+      const rows=targets.map(({file},i)=>({path:file.path,sha256:'c'.repeat(64),
+        acceptedRevision:'019c6010-0000-0000-0000-000000000000.'+(i+1)}));
+      for(const [i,t] of targets.entries())t.w.launchContext={...rows[i],owner,storage:'account'};
+      const versions=new Map(rows.map(r=>[r.path,r]));
+      const files={version:async path=>versions.get(path)};
+      const storage={...host.storage,accountFileContext:async()=>({owner,valid:()=>true,files})};
+      const documents={
+        documentQuery:file=>({name:file.slice(11),app:'solidcraft',path:file.slice(11)}),
+        async findDocuments(files,query,guard){
+          guard();
+          return {rows:[structuredClone(versions.get(query.path))],verify:async check=>check()};
+        }
+      };
+      const app=qcodexDesktop({...host,storage},currentSession,{signal:lifetime.signal,documents,notify(){}});
+      const token=(name='open')=>Object.freeze({tool:'mcp__solidcraft__'+name,operation:'op_'+crypto.randomUUID().replaceAll('-','')});
+      const current=()=>app.state().linked?.link;
+      const switchFile=(path,auth=token(),cancel=signal)=>app.reopenSolidcraft(current(),path,cancel,auth);
+      const open=path=>app.openDocument('/workspace/'+path,signal);
+      const inspect=()=>app.solidcraft(current(),'inspect_design',{},signal,token('inspect_design'));
+      desktop.accountFileLocation=file=>{
+        const item=targets.find(t=>t.file.path===file.path);
+        return item?{w:item.w,desktop}:null;
+      };
+      applicationIds.SolidCraft='solidcraft';
+      desktopMenu.push({name:'SolidCraft'});
+      switchTo(0,1);
+      try{
+        app.model('parts','prepare',{limit:{check:()=>({ordinary:true})}});
+        await open('One.sc');
+        const first=current();
+        await rejected(()=>switchFile('Two.sc'));
+        await rejected(()=>switchFile('One.sc'));
+        check(current()===first);
+        await app.solidcraft(first,'save',{},signal,token('save'));
+        check(!current()&&a.saved.length===1);
+        await open('Two.sc');
+        const second=current();
+        await rejected(()=>switchFile('One.sc',token('save')));
+        await rejected(()=>switchFile('One.sc',token(),AbortSignal.abort()));
+        await rejected(()=>app.reopenSolidcraft(first,'One.sc',signal,token()));
+        await rejected(()=>open('One.sc'));
+        check(second===current());
+        const used=token(),previous=await switchFile('One.sc',used);
+        check(previous.linked&&previous.path==='/workspace/One.sc'&&previous.window==='980');
+        check(current()!==first&&current()!==second&&!craftOwners.has(b.w)&&craftOwners.has(a.w));
+        await rejected(()=>switchFile('Two.sc',used));
+        await inspect();
+        const before=current();
+        for(const change of [{acceptedRevision:rows[0].acceptedRevision},{sha256:'d'.repeat(64)}]){
+          versions.set('Two.sc',{...rows[1],...change});
+          await rejected(()=>switchFile('Two.sc'));
+          check(current()===before);
+        }
+        versions.set('Two.sc',rows[1]);
+        for(const change of ['closed','binding','editor','stamp','workspace','owner']){
+          const binding=b.w.launchContext,file=b.file;
+          if(change==='closed')b.w.closePending=true;
+          if(change==='binding')b.w.launchContext={...binding};
+          if(change==='editor')b.file={...file};
+          if(change==='stamp')b.version++;
+          if(change==='workspace')b.w.workspace++;
+          if(change==='owner')b.w.ownerSub='different';
+          await rejected(()=>switchFile('Two.sc'));
+          check(current()===before&&!craftOwners.has(b.w),change);
+          if(change==='stamp')b.version--;
+          b.w.closePending=false;b.w.launchContext=binding;b.file=file;b.w.workspace=0;b.w.ownerSub=owner;
+        }
+        const bridge=craftEditors.get(b.w),writer=bridge.openWriter;
+        bridge.openWriter=async()=>{throw Error('opening was interrupted')};
+        await rejected(()=>switchFile('Two.sc'));
+        bridge.openWriter=writer;
+        check(current()===before&&craftOwners.has(a.w)&&!craftOwners.has(b.w));
+        await inspect();
+        const next=await switchFile('Two.sc');
+        check(next.window==='981'&&current()!==before);
+        app.model('parts','blocked',{limit:{check:()=>({folder:'Docs'})}});
+        await rejected(()=>switchFile('One.sc'));
+        app.stop();
+        app.model('parts','again',{limit:{check:()=>({ordinary:true})}});
+        await open('Two.sc');
+        await rejected(()=>switchFile('One.sc'));
+        app.model('other','later');
+        check(!current()&&a.saved.length===1&&b.saved.length===0);
+      }finally{
+        app.stop();lifetime.abort();desktop.accountFileLocation=location;
+        desktopMenu.pop();delete applicationIds.SolidCraft;
+        for(const t of targets){t.dispose();t.node.remove();}
+        desktop.windows=windows;
+        switchTo(0,1);
+      }
+    }""")
+    print('PASS SolidCraft revisits only exact saved versions, preserves the writer on refusal and never resaves to switch')
+    js("""async()=>{
       const lifetime=new AbortController(),launch=desktop.launch,windows=desktop.windows.slice();
       const manual={app:'opencadstudio'};
       bindStudioOwner(manual,currentSession);
