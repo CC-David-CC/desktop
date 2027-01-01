@@ -53,3 +53,15 @@ test('only the Games submenus use the illustrated launcher',()=>{
   }
   assert.equal(source.split('addGameMenuArtwork(row,glyph,app,parentLabel,entry,this.mobile);').length,2);
 });
+
+test('released games use their short names and keep their preview launch aliases',()=>{
+  for(const title of ['Garden Defense','Pocket Rally','Kinetic Relay','Rhythm Garden','Snake Garden','Pocket Golf']){
+    const id=title.toLowerCase().replaceAll(' ','-');
+    assert.ok(art.games.has(id),title);
+    assert.ok(source.includes("name:'"+title+"',icon:'"+id+"'"),title);
+    assert.ok(!source.includes("name:'"+title+" (preview)'"),title);
+    for(const alias of [title,title+' (preview)']){
+      assert.ok(source.includes("'"+alias+"':'"+id+"'"),alias);
+    }
+  }
+});
