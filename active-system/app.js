@@ -670,6 +670,7 @@ function indexApplicationMenu(entries, category) {
     }
     const app = applicationIds[entry.name];
     if (!app) continue;
+    applicationMenuItems.add(entry);
     const label=applicationMenuLabels.get(entry.name);
     if(label)applicationMenuNames.set(entry,label);
     const key = appIconOverrides[app] || (entry.icon === 'help' && app !== 'help' ? category || entry.icon : entry.icon);
@@ -715,6 +716,7 @@ const applicationDisplayNames=Object.freeze({'town-clerk':['Town Clerk','Town Cl
 const applicationMenuLabels=new Map(Object.values(applicationDisplayNames).map(([menu,label])=>[menu,label]));
 // Bind labels only to the static catalog entries, never similarly named personal apps.
 const applicationMenuNames=new WeakMap();
+const applicationMenuItems=new WeakSet();
 indexApplicationMenu(desktopMenu);
 
 const guestSignInApps=new Set([...(globalThis.CODI_VIEWER_PROFILE?.edition==='cardboard'?['cardboard-studio','account-management']:[]),'ai-chat','open-webui','assistant','image-studio','gpu-text','ledger']);
@@ -752,8 +754,7 @@ const compactDesktop=width=>width<=720||(matchMedia('(pointer:coarse)').matches&
 const phoneDesktop=width=>width<600||(width<1024&&matchMedia('(pointer:coarse)').matches&&Math.min(screen.width,screen.height)<600);
 function windowHasChanges(w){return !!(w.microduck?.dirty||w.calculator?.saving||w.editor?.dirty||w.imageEditor?.dirty||w.documentEditor?.dirty||w.dataExplorer?.dirty||w.spreadsheet?.dirty||(w.audioEditor?.dirty||w.audioEditor?.hasChanges?.())||w.fallingBlocks?.dirty||w.owlCompanion?.dirty||w.physicsPlayground?.dirty||w.snakeGarden?.dirty||w.clockworkRoom?.dirty||w.chessStudy?.dirty||w.solitaire?.dirty||w.skyCourier?.dirty||w.marbleWorks?.dirty||w.stackBalance?.dirty||w.crystalDefense?.dirty||w.droneCircuit?.dirty||w.reactiveControlDesk?.dirty||w.storyCards?.dirty||w.expressionPuppet?.dirty||w.rhythmGarden?.dirty||w.lanternLeap?.dirty||w.gardenDefense?.dirty||w.pocketRally?.dirty||w.slingTargets?.dirty||w.gravityPinball?.dirty||w.kineticRelay?.dirty||w.tabletopBotArena?.dirty||w.pocketGolf?.dirty||w.targetGarden?.dirty||w.orbitalCourier?.dirty||w.clockworkQuest?.dirty||w.memoryGarden?.dirty||w.replicad?.dirty||w.gridTools?.dirty||w.logic?.dirty||w.jsketcher?.hasChanges?.()||w.analogWorkbench?.hasChanges?.()||w.circuitjs?.hasChanges?.()||w.electronicsDesign?.dirty||w.arduinoSketch?.dirty||w.arduinoSimulator?.saving||w.picoSimulator?.hasChanges?.()||w.stitchConverter?.dirty||w.embroideryStudio?.dirty||w.excalidraw?.dirty||w.svgEditor?.dirty||w.diagramsNet?.dirty||w.notebook?.dirty||w.browserDownloadState?.dirty);}
 
-// Only the five built-in game categories and their catalog entries have
-// artwork. An account application with the same title keeps its own icon.
+// Built-in Games and their five category illustrations.
 const gameMenuArtwork = Object.freeze({
   categories: new Map([
     ['Learning & Strategy', 'learning'],
@@ -771,69 +772,160 @@ const gameMenuArtwork = Object.freeze({
   ]),
   folder: '/assets/desktop/game-menus/2609bfb6ce7f88a467abfefa280a61d27071fd3dd41b5f77d86d692d3c5de7cc/'
 });
+// Catalog IDs are deliberately independent of the visible label. Only leaves
+// indexed from desktopMenu can use this artwork. Account apps keep their icons.
+const applicationMenuArtwork = Object.freeze({
+  ids: new Set([
+    // Management
+    'turnover', 'field-service', 'property-management', 'asset-register', 'fleet', 'inventory',
+    'childcare', 'contracts', 'crm', 'help-desk', 'legal-case-management', 'accounting',
+    'cap-table', 'expenses', 'invoicing', 'point-of-sale', 'hiring', 'projectcraft',
+    'shifts', 'time-tracking', 'data-explorer', 'metriccraft', 'records', 'surveys',
+    'town-clerk', 'workspace-wiki',
+    // Education
+    'moodle',
+    // Office
+    'ai-chat', 'assistant', 'deckcraft', 'designcraft', 'document-editor', 'gridcraft',
+    'lovecraft', 'mailcraft', 'matcraft', 'notecraft', 'open-webui', 'pdf-viewer',
+    'pdfcraft', 'prosecraft', 'scriobh', 'spreadsheet', 'text', 'textcraft',
+    'wordcraft',
+    // Weather & Maps
+    'earthcraft', 'weather', 'weather-maps',
+    // Learning
+    'i-success',
+    // Programming
+    'riscv-rust', 'drakon-python', 'drakon-javascript', 'drakon-bash', 'mathcraft', 'mathcraft2',
+    'terminal', 'terminal-arm64', 'qcodex', 'linux-x11-arm64', 'notebook',
+    // Electronics
+    'esp32sim', 'softfpga', 'analog-workbench', 'circuit-lab', 'hdl-workbench', 'pcbcraft',
+    'arduino-simulator', 'pico-simulator', 'circuitjs', 'electronics-design', 'digital-logic',
+    // Crafts
+    'sewing-pattern-drafter', 'fashioncraft', 'embroidery-studio', 'stitch-converter',
+    // Public Safety
+    'custody-management', 'vehicle-registry', 'public-safety-portal', 'police-dispatch', 'police-records',
+    // 3D
+    'scene-viewer', 'splat-studio', 'robot-workbench',
+    // Graphics
+    'fontcraft', 'image-studio', 'procraft', 'pixelcraft', 'chromaforge', 'firecraft',
+    'oxybrush', 'humanmotioncraft', 'tracedraw', 'subcraft', 'paintcraft', 'paint-rs',
+    'clothcraft', 'photocraft', 'vectorcraft', 'figcraft', 'lightcraft',
+    // Animation & Video
+    'motion-studio', 'picasso-suite', 'align', 'anicraft', 'filmcraft', 'effectcraft',
+    // CAD
+    'cardboard-studio', 'chiralcraft', 'opencadstudio', 'cadcraft', 'solidcraft', 'sketchcraft',
+    'fieldcraft',
+    // Materials & Textures
+    'texturecraft', 'materialcraft',
+    // Diagramming
+    'diacraft', 'image-editor', 'diagrams-net', 'excalidraw', 'svg-editor',
+    // 3D Printing
+    'kiri-moto', 'mesh-tool', 'gcode-preview', 'replicad', 'jsketcher',
+    // Audio Tools
+    'freedawm', 'suhina', 'retake', 'pro-wave', 'oxiguitar', 'guitarcraft',
+    'mixstudio', 'lemon-studio', 'honeydew', 'transit', 'narrator', 'soundcraft',
+    'audio-editor', 'cuepool',
+    // System Tools
+    'account-management', 'ledger', 'gpu-text', 'remote-desktop', 'rustirc', 'webos-chat',
+    'gpu-monitor', 'files', 'calculator',
+    // Help & Support
+    'help', 'support'
+  ]),
+  folder: '/assets/desktop/app-menus/6d9dc25cbff79c6af39c5372a17ec419568795ad95ae9194e6e453c34066e6df/'
+});
+
+function addApplicationMenuArtwork(row, glyph, app, entry, mobile) {
+  if (row.disabled || entry.children || entry.action || !applicationMenuItems.has(entry)) return;
+  if (!applicationMenuArtwork.ids.has(app)) return;
+  showMenuArtwork(row, glyph, app, applicationMenuArtwork.folder, 'app', mobile, false);
+}
+
 function addGameMenuArtwork(row, glyph, app, parent, entry, mobile) {
   if (entry.action) return;
   const {games, categories, folder} = gameMenuArtwork;
   const id = entry.children
     ? parent === 'Games' && categories.get(entry.name)
     : categories.has(parent) && games.has(app) && app;
-  if (!id) return;
+  if (id) showMenuArtwork(row, glyph, id, folder, 'game', mobile, !!entry.children);
+}
+
+function showMenuArtwork(row, glyph, id, folder, kind, mobile, category) {
+  const game = kind === 'game';
   const small = mobile && innerWidth < 368;
-  const picture = make('img','game-menu-art');
+  const picture = make('img',kind+'-menu-art');
   picture.alt = '';
   picture.setAttribute('aria-hidden','true');
   picture.draggable = false;
   picture.decoding = 'async';
-  picture.width = small ? 66 : mobile ? 86 : 75;
-  picture.height = small ? 44 : mobile ? 54 : 48;
+  if (game) {
+    picture.width = small ? 66 : mobile ? 86 : 75;
+    picture.height = small ? 44 : mobile ? 54 : 48;
+  } else {
+    picture.width = small ? 57 : mobile ? 69 : 60;
+    picture.height = small ? 38 : mobile ? 46 : 40;
+    row.querySelector('.arrow').hidden = true;
+    row.querySelector('.row-text').style.overflowWrap = 'anywhere';
+  }
   Object.assign(picture.style,{
-    borderRadius:'4px', objectFit:'cover', objectPosition:'68% 50%', flex:'none',
+    borderRadius:'4px', objectFit:'cover', objectPosition:game?'68% 50%':'center', flex:'none',
     boxShadow:'0 0 0 1px #8397a66b', pointerEvents:'none', opacity:row.disabled?'.66':'1'
   });
-  row.style.paddingBlock = '4px';
-  row.style.columnGap = '10px';
-  row.dataset.gameArt = id;
-  picture.onerror = () => picture.replaceWith(glyph);
+  row.style.paddingBlock = game || mobile ? '4px' : '3px';
+  row.style.columnGap = small ? '8px' : '10px';
+  row.dataset[kind+'Art'] = id;
+  picture.onerror = () => {
+    dismiss();
+    picture.replaceWith(glyph);
+  };
   glyph.replaceWith(picture);
   picture.src = folder + 'thumbs/' + id + '.webp';
 
-  // Keep the original single-click launcher and the full keyboard menu.
-  // Never cover an interactive row. On narrow screens the thumbnail stands
-  // alone, with no full-size download and no gesture required to dismiss it.
-  if (mobile || entry.children || row.disabled || !('showPopover' in picture)) return;
-  let timer, large;
+  // Menu rows stay single-click launchers. Keep the preview outside every pane
+  // and request a larger painting only on a sustained hover or keyboard focus.
+  let timer, large, pane;
   function dismiss() {
     clearTimeout(timer);
+    pane?.removeEventListener('scroll',dismiss);
     large?.remove();
     large = null;
+  }
+  if (mobile || category || row.disabled || !('showPopover' in picture)) return;
+  function eligible() {
+    return picture.isConnected && row.matches(':hover,:focus-visible');
+  }
+  function leftEdge() {
+    // Help and Support can be hovered while a submenu is still open.
+    const menus = pane.parentElement.querySelectorAll('.menu-pane');
+    return Math.min(...Array.from(menus, menu => menu.getBoundingClientRect().left));
   }
   function preview(e) {
     if (e.pointerType === 'touch') return;
     dismiss();
+    pane = row.closest('.menu-pane');
     timer = setTimeout(() => {
-      if (!row.isConnected || !row.matches(':hover,:focus-visible')) return;
-      const bounds = row.getBoundingClientRect();
-      const width = Math.min(478, Math.floor(bounds.left - 28), Math.floor(innerHeight * .77));
+      if (!eligible()) return;
+      const width = Math.min(478, Math.floor(leftEdge() - 28), Math.floor(innerHeight * .77));
       if (width < 226) return;
-      const frame = make('img','game-menu-preview');
+      const frame = make('img',kind+'-menu-preview');
       frame.popover = 'manual';
       frame.alt = '';
       frame.setAttribute('aria-hidden','true');
       frame.draggable = false;
       frame.onload = () => {
-        if (large !== frame || !row.isConnected) return;
+        if (large !== frame || !eligible()) return;
         const rect = row.getBoundingClientRect();
         const height = Math.round(frame.naturalHeight * width / frame.naturalWidth);
-        if (rect.left < width + 24 || height > innerHeight - 24) return;
+        const left = leftEdge();
+        if (left < width + 24 || height > innerHeight - 24) return;
         const top = Math.max(12,Math.min(innerHeight-height-12,rect.top+(rect.height-height)/2));
         Object.assign(frame.style,{
-          position:'fixed',inset:'auto',left:(rect.left-width-12)+'px',top:top+'px',
+          position:'fixed',inset:'auto',left:(left-width-12)+'px',top:top+'px',
           margin:'0',padding:'0',width:width+'px',height:height+'px',pointerEvents:'none',
           border:'1px solid #93a4b6',borderRadius:'7px',boxShadow:'0 8px 26px #0006'
         });
         row.append(frame);
-        if (row.isConnected && !frame.matches(':popover-open')) frame.showPopover();
+        frame.showPopover();
       };
+      pane?.addEventListener('scroll',dismiss,{passive:true});
       large = frame;
       frame.src = folder + 'covers/' + id + '.webp';
     },220);
@@ -844,7 +936,6 @@ function addGameMenuArtwork(row, glyph, app, parent, entry, mobile) {
   row.addEventListener('pointerleave',dismiss);
   row.addEventListener('pointerdown',dismiss);
 }
-
 
 class Desktop {
   constructor(parent, config, label, state) {
@@ -1317,6 +1408,7 @@ class Desktop {
       const glyph=app ? appIcon(app) : icon(key,!!reference.icons[key]||String(key||'').includes('/'));
       row.append(arrow,glyph,make('span','row-text',displayName));
       addGameMenuArtwork(row,glyph,app,parentLabel,entry,this.mobile);
+      addApplicationMenuArtwork(row,glyph,app,entry,this.mobile);
       const promptSignIn=!disabledTitle&&!entry.action&&!entry.children&&guestSignInApps.has(app)&&!signedInSubject();
       if(promptSignIn){
         const hint=make('small','sign-in-hint','Sign in');
